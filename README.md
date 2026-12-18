@@ -1,10 +1,10 @@
 # ESSD France forest code
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24394300.svg)](https://doi.org/10.5281/zenodo.24394300)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25396497.svg)](https://doi.org/10.5281/zenodo.25396497)
 
 Python pipelines for species- and region-specific **net AGB accumulation curves**, **forest age**, **disturbance** metrics, and **mean harvest age** for metropolitan French forests (30 m, reference year 2020). Companion code to Pellissier-Tanon et al., *Earth System Science Data* (submitted).
 
-**Code DOI:** [10.5281/zenodo.24394300](https://doi.org/10.5281/zenodo.24394300) · **GitHub:** https://github.com/agnespeltan/essd_france_forest_code
+**Code DOI:** [10.5281/zenodo.25396497](https://doi.org/10.5281/zenodo.25396497) · **GitHub:** https://github.com/agnespeltan/essd_france_forest_code
 
 ## Packages
 
