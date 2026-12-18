@@ -35,7 +35,7 @@ def load_config(path: str | Path) -> dict[str, Any]:
     cfg.setdefault("agent_min_valid_value", 1)
     cfg.setdefault("latest_year_block_size", 1024)
     cfg.setdefault("force_rebuild_latest_year", False)
-    cfg.setdefault("workers", 4)
+    cfg.setdefault("workers", 8)
     cfg.setdefault("include_forest_aggregate", True)
     # ser_shapefile is required for 00/01 builders
     cfg.setdefault("excluded_tfv", sorted(DEFAULT_EXCLUDED_TFV))

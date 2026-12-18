@@ -1,240 +1,180 @@
-"""Refit the growth curves with changed settings and score them against the NFI (08).
+"""Sensitivity runs: one change to the central config per run, refit, score against the NFI.
 
-Two kinds of sweep:
+Runs (``build_runs``), grouped in sweeps:
 
-* ``run_baseline_grid``: young-stand baseline age a0 × factor f (× optional taper T).
-  For each run, AGB ← AGB − f × AGB(age = a0) and ages < a0 are dropped, then the
-  curves are refit. Writes ``baseline_age_factor_vs_nfi_summary.csv`` and an RMSE heat map.
-* ``run_setting_sweep``: one config setting at a time (e.g. ``tail_trim_age``,
-  ``r2_min``, ``tail_trim_delta``, ``tail_trim_patience``, ``cr_b_min``,
-  ``age_baseline_factor``), everything else from the config. Writes
-  ``fit_settings_vs_nfi_summary.csv``.
+* ``central``   the curves of 04_fit_curves.py (not refitted);
+* ``delta_g``   GAMI ages shifted by the 25 % / 75 % quartiles of the TFV Δ_G, and by 0;
+* ``c_fixed``   CR with c fixed at ``simple.c_sensitivity`` (3: Robinson et al. 2025, m = 0.67);
+* every sweep of ``sensitivity.settings``: ``{sweep: {key: [values]}}``, one run per value
+  (``none`` = switched off; dotted keys reach blocks, e.g. ``simple.best_daic``).
 
-Each run also writes its curves CSV, so ``lib.sensitivity.metrics.score_sweep`` can
-score R30 / AGBmax / t50 without refitting.
+Row order: ``sensitivity.order`` (list of sweep names), see ``order_runs``.
 """
 
 from __future__ import annotations
 
 import copy
 from pathlib import Path
+from typing import Any
 
-import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 
-from lib.config import excluded_tfv_set
-from lib.constants import FIT_QUANTILES, TARGET_COLUMN_PREFIX
-from lib.fit.chapman_richards import trim_decreasing_tail, trim_settings
-from lib.fit.pipeline import _unique_tfv_greco_pairs, fit_target
-from lib.fit.preprocess import filter_tfv_greco, load_merged_stats
-from lib.sensitivity.nfi import score_vs_nfi_greco, score_vs_nfi_species
+from lib.fit.curves import METRICS
+from lib.fit.pipeline import fit_target, load_fit_input
+from lib.paths import curves_path, stats_path
+from lib.sensitivity import sensitivity_cfg, sensitivity_dir
+from lib.sensitivity.metrics import score, stratum_change, unit_pairs
 
-def _parse_value(v):
-    """Config value → float, or None for ``none`` / ``null`` (setting switched off)."""
-    if v is None:
+DELTA_G_RUNS = {"dGq25": "delta_G_q25", "dGq75": "delta_G_q75", "dG0": "none"}
+# Settings applied when the EFDA raster statistics are built (01): a run changing one gets its own
+# EFDA stats parquet and its own Δ_G table (03), both built on first use under <sweep>/.
+EFDA_BUILD_KEYS = ("efda_min_abs_dnbr", "efda_prior_events")
+
+
+def parse_value(v):
+    """Config value → float / str, or None for ``none`` / ``null`` (setting switched off)."""
+    if v is None or (isinstance(v, str) and v.strip().lower() in ("none", "null")):
         return None
-    if isinstance(v, str):
-        v = v.strip()
-        if v.lower() in ("none", "null"):
-            return None
-    return float(v)
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return str(v)
 
 
-def _tag(v) -> str:
-    return "none" if v is None else f"{v:g}"
+def tag(v) -> str:
+    return "none" if v is None else (f"{v:g}" if isinstance(v, float) else str(v))
 
 
-def trim_diagnostic(cfg: dict, df: pd.DataFrame) -> pd.DataFrame:
-    """Age points removed by the configured tail trim, per TFV × GRECO × quantile."""
-    target = TARGET_COLUMN_PREFIX["agb"]
-    trim = trim_settings(cfg)
-    rows = []
-    for tfv, greco in _unique_tfv_greco_pairs(df, excluded_tfv_set(cfg)):
-        filt = filter_tfv_greco(df, target, tfv, greco)
-        if filt.empty:
-            continue
-        ages = filt["age"].to_numpy(float)
-        for tau in FIT_QUANTILES:
-            y = filt[f"{target}_{int(100 * tau)}th"].to_numpy(float)
-            x_kept, _ = trim_decreasing_tail(
-                ages, y, x_threshold=trim["age"], delta=trim["delta"], patience=trim["patience"]
-            )
-            removed = np.setdiff1d(np.sort(ages[np.isfinite(ages)]), x_kept)
-            rows.append({
-                "TFV": tfv, "greco": greco, "quantile": int(100 * tau),
-                "n_points": int(np.isfinite(ages).sum()),
-                "n_points_above_trim_age": int((ages > trim["age"]).sum()),
-                "n_removed": int(len(removed)),
-                "cut_age": float(removed.min()) if len(removed) else np.nan,
-                "max_age": float(np.nanmax(ages)),
-            })
-    return pd.DataFrame(rows)
+def set_key(cfg: dict[str, Any], key: str, value) -> None:
+    *path, last = key.split(".")
+    d = cfg
+    for p in path:
+        d = d.setdefault(p, {})
+    d[last] = value
 
 
-def run_setting_sweep(
-    base: dict,
-    settings: dict[str, list],
-    out: Path,
+def build_runs(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    sens = sensitivity_cfg(cfg)
+    runs = [{"sweep": "central", "name": "central", "changes": {}}]
+    for name, col in DELTA_G_RUNS.items():
+        runs.append({"sweep": "delta_g", "name": name, "changes": {"simple.delta_g_column": col}})
+    c_sens = (cfg.get("simple") or {}).get("c_sensitivity")
+    if c_sens is not None:
+        runs.append({"sweep": "c_fixed", "name": f"cr_c{float(c_sens):g}",
+                     "changes": {"simple.curve_form": "cr", "simple.c_fixed": float(c_sens)}})
+    for sweep, settings in (sens.get("settings") or {}).items():
+        for key, vals in settings.items():
+            for v in (parse_value(x) for x in vals):
+                name = f"{key.split('.')[-1]}_{tag(v)}"
+                changes = {key: v}
+                if key in EFDA_BUILD_KEYS:
+                    d = sensitivity_dir(cfg) / sweep
+                    changes["stats.efda"] = str(d / f"growth_stats_efda_{sweep}_{tag(v)}.parquet")
+                    changes["simple.age_shifts"] = str(d / f"age_shifts_agb_{sweep}_{tag(v)}.csv")
+                runs.append({"sweep": sweep, "name": name, "changes": changes})
+    return order_runs(runs, sens.get("order"))
+
+
+def order_runs(runs: list[dict[str, Any]], order: list[str] | None) -> list[dict[str, Any]]:
+    """Central first, then the sweeps in ``order`` (sensitivity.order), then the unlisted ones in
+    build order; runs keep their order within a sweep (stable sort). Sets the row order of the
+    summary, pairs and the SI figure."""
+    rank = {s: i for i, s in enumerate(order or [])}
+    return sorted(runs, key=lambda r: -1 if r["sweep"] == "central" else rank.get(r["sweep"], len(rank)))
+
+
+def prepare_inputs(cfg: dict[str, Any]) -> None:
+    """Build a run's own EFDA stats (01, ``stats_workers``) and Δ_G table (03) when the run
+    points to files that do not exist yet."""
+    from lib.fit.pipeline import age_shifts_path, write_delta_g_table
+    from lib.raster_stats.efda import build_efda_stats
+
+    if not stats_path(cfg, "efda").is_file():
+        if cfg.get("efda_prior_events") is not None:
+            import importlib.util
+
+            from lib.paths import raster_path
+
+            if not raster_path(cfg, "prior_events").is_file():
+                root = Path(__file__).resolve().parents[2]
+                spec = importlib.util.spec_from_file_location("prior_events", root / "00c_build_prior_events.py")
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                mod.build(cfg)
+        print(f"  building EFDA stats → {stats_path(cfg, 'efda')} (dNBR ≥ {cfg.get('efda_min_abs_dnbr')}, "
+              f"prior events: {cfg.get('efda_prior_events')})", flush=True)
+        build_efda_stats(cfg)
+    if not age_shifts_path(cfg).is_file():
+        table, _, out = write_delta_g_table(cfg)
+        print(f"  Δ_G table → {out}", flush=True)
+        print(table.round(1).to_string(index=False), flush=True)
+
+
+def run_all(
+    base: dict[str, Any],
+    runs: list[dict[str, Any]],
+    out_root: Path,
     nfi_g: pd.DataFrame,
     nfi_s: pd.DataFrame,
     area: pd.DataFrame,
     *,
-    with_trim_diagnostic: bool = False,
-) -> pd.DataFrame:
-    """Refit once per value of each setting (``{key: [v1, v2, ...]}``; ``None`` = off)."""
-    out.mkdir(parents=True, exist_ok=True)
-    df_base = load_merged_stats(base)
+    force: bool = False,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Fit (unless the curves CSV exists and not ``force``) and score every run.
 
-    if with_trim_diagnostic:
-        diag = trim_diagnostic(base, df_base)
-        diag.to_csv(out / "tail_trim_diagnostic.csv", index=False)
-        q50 = diag.loc[diag["quantile"] == 50]
-        print(
-            f"Trim diagnostic (q50): {int((q50['n_removed'] > 0).sum())}/{len(q50)} strata trimmed, "
-            f"{int(q50['n_removed'].sum())}/{int(q50['n_points'].sum())} age points removed, "
-            f"median cut age {q50['cut_age'].median():.0f} yr"
-        )
-
-    rows = []
-    for key, vals in settings.items():
-        for v in [_parse_value(x) for x in vals]:
-            cfg = copy.deepcopy(base)
-            cfg[key] = v
-            print(f"\n=== {key} = {_tag(v)} ===")
-            # Only the baseline-correction keys change the preprocessed input.
-            df = load_merged_stats(cfg) if key.startswith("age_baseline") else df_base
-            curves = fit_target(cfg, df, "agb")
-            path = out / f"growth_curves_agb_{key}_{_tag(v)}.csv"
-            curves.to_csv(path, index=False)
-            g = score_vs_nfi_greco(curves, nfi_g, area)
-            s = score_vs_nfi_species(curves, nfi_s, area)
-            rows.append({
-                "param": key,
-                "value": _tag(v),
-                "value_num": np.nan if v is None else float(v),
-                # columns expected by lib.sensitivity.metrics.score_sweep
-                "baseline_age": float(cfg.get("age_baseline_age", 2)),
-                "factor": float(cfg.get("age_baseline_factor", 0.85)),
-                "n_curves": len(curves),
-                "n_fitted": int((curves["gap_filled"] == 0).sum()),
-                "n_gap_filled": int((curves["gap_filled"] != 0).sum()),
-                "greco_rmse": g["rmse"], "greco_bias": g["bias"],
-                "species_rmse": s["rmse"], "species_bias": s["bias"],
-                "curve_csv": str(path),
-            })
-            print(f"  fitted={rows[-1]['n_fitted']} gap-filled={rows[-1]['n_gap_filled']} "
-                  f"GRECO RMSE={g['rmse']:.2f} species RMSE={s['rmse']:.2f}")
-
+    Returns (summary: one row per run, long: unit × metric pairs per run)."""
+    central_csv = curves_path(base, "agb")
+    if not central_csv.is_file():
+        raise SystemExit(f"central curves not found ({central_csv}): run 04_fit_curves.py first")
+    central = pd.read_csv(central_csv, dtype={"TFV": str, "greco": str})
+    rows, longs = [], []
+    for r in runs:
+        if r["sweep"] == "central":
+            path, curves = central_csv, central
+        else:
+            path = out_root / r["sweep"] / f"net_accumulation_curves_agb_{r['name']}.csv"
+            if force or not path.is_file():
+                cfg = copy.deepcopy(base)
+                for k, v in r["changes"].items():
+                    set_key(cfg, k, v)
+                print(f"\n=== {r['sweep']} / {r['name']} {r['changes']}", flush=True)
+                prepare_inputs(cfg)
+                curves = fit_target(cfg, load_fit_input(cfg), "agb")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                curves.to_csv(path, index=False)
+            curves = pd.read_csv(path, dtype={"TFV": str, "greco": str})
+        pairs = unit_pairs(curves, nfi_g, nfi_s, area)
+        row = {"sweep": r["sweep"], "run": r["name"],
+               "changes": "; ".join(f"{k}={tag(v)}" for k, v in r["changes"].items()), "curve_csv": str(path),
+               **score(curves, pairs), **stratum_change(curves, central)}
+        rows.append(row)
+        longs.append(pairs.assign(sweep=r["sweep"], run=r["name"]))
+        print(f"  {r['sweep']}/{r['name']}: fitted {row['n_fitted']}, R30 {row['national_R30_rs']:.2f}, "
+              f"AGB80 {row['national_AGB80_rs']:.1f}, t75 {row['national_t75_rs']:.1f}, "
+              f"species AGB RMSE {row['species_agb_rmse']:.1f}", flush=True)
     summary = pd.DataFrame(rows)
-    summary.to_csv(out / "fit_settings_vs_nfi_summary.csv", index=False)
-    print(f"Summary → {out / 'fit_settings_vs_nfi_summary.csv'}")
-    return summary
+    ref = summary.loc[summary["sweep"] == "central"].iloc[0]
+    for m in METRICS:
+        summary[f"national_{m}_dpct"] = 100.0 * (summary[f"national_{m}_rs"] - ref[f"national_{m}_rs"]) / ref[
+            f"national_{m}_rs"]
+    return summary, pd.concat(longs, ignore_index=True)
 
 
-def run_baseline_grid(
-    cfg: dict,
-    ages: list[int],
-    factors: list[float],
-    tapers: list[float | None],
-    out: Path,
-    nfi_g: pd.DataFrame,
-    nfi_s: pd.DataFrame,
-    area: pd.DataFrame,
-) -> pd.DataFrame:
-    """Refit for every baseline age a0 × factor f (× taper T; ``None`` = no taper)."""
-    out.mkdir(parents=True, exist_ok=True)
-    cfg = copy.deepcopy(cfg)
-    rows = []
-    for a0 in ages:
-        for T in tapers:
-            for f in factors:
-                t_tag = "none" if T is None else f"{T:g}"
-                print(f"\n=== a0={a0}, f={f}, T={t_tag} (keep age>={a0}) ===")
-                cfg["age_baseline_age"] = a0
-                cfg["age_baseline_factor"] = f
-                if T is None:
-                    cfg.pop("baseline_taper_years", None)
-                else:
-                    cfg["baseline_taper_years"] = T
-                df = load_merged_stats(cfg)
-                curves = fit_target(cfg, df, "agb")
-                curve_path = out / f"growth_curves_agb_a{a0}_f{f:.2f}_T{t_tag}.csv"
-                curves.to_csv(curve_path, index=False)
+def delta_g_band(out_root: Path, central_csv: Path) -> pd.DataFrame:
+    """Per stratum: central metrics and the Δ_G band (min / max of the q25 and q75 runs)."""
+    key = ["TFV", "greco"]
+    cols = [f"{m}_50" for m in METRICS]
 
-                g = score_vs_nfi_greco(curves, nfi_g, area)
-                s = score_vs_nfi_species(curves, nfi_s, area)
-                row = {
-                    "baseline_age": a0,
-                    "factor": f,
-                    "taper_years": np.nan if T is None else float(T),
-                    "n_curves": len(curves),
-                    "n_gap_filled": int((curves["gap_filled"] == 1).sum()) if "gap_filled" in curves.columns else 0,
-                    "greco_n": g["n"],
-                    "greco_rmse": g["rmse"],
-                    "greco_mae": g["mae"],
-                    "greco_bias": g["bias"],
-                    "greco_mape": g["mape"],
-                    "species_n": s["n"],
-                    "species_rmse": s["rmse"],
-                    "species_mae": s["mae"],
-                    "species_bias": s["bias"],
-                    "species_mape": s["mape"],
-                    "curve_csv": str(curve_path),
-                }
-                rows.append(row)
-                print(
-                    f"  GRECO   RMSE={g['rmse']:.2f} MAE={g['mae']:.2f} "
-                    f"bias={g['bias']:+.2f} MAPE={g['mape']:.1f}% (n={g['n']})"
-                )
-                print(
-                    f"  Species RMSE={s['rmse']:.2f} MAE={s['mae']:.2f} "
-                    f"bias={s['bias']:+.2f} MAPE={s['mape']:.1f}% (n={s['n']})"
-                )
+    def load(p: Path) -> pd.DataFrame:
+        d = pd.read_csv(p, dtype={"TFV": str, "greco": str})
+        return d.loc[d["gap_filled"] == 0, key + cols].set_index(key)
 
-    summary = pd.DataFrame(rows)
-    summary_path = out / "baseline_age_factor_vs_nfi_summary.csv"
-    summary.to_csv(summary_path, index=False)
-
-    summary["rank_score"] = summary["greco_rmse"] + summary["species_rmse"]
-    best = summary.sort_values("rank_score").iloc[0]
-    print("\n=== BEST (min GRECO_RMSE + species_RMSE) ===")
-    t_best = best["taper_years"]
-    t_str = "none" if not np.isfinite(t_best) else f"{t_best:g}"
-    print(
-        f"a0={int(best['baseline_age'])}  f={best['factor']}  T={t_str}  "
-        f"GRECO_RMSE={best['greco_rmse']:.2f}  species_RMSE={best['species_rmse']:.2f}  "
-        f"GRECO_bias={best['greco_bias']:+.2f}"
-    )
-    print(f"Summary → {summary_path}")
-
-    # Heatmaps: if single a0 and tapers present, plot f × T; else a0 × f
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
-    if summary["baseline_age"].nunique() == 1 and summary["taper_years"].notna().any():
-        piv_g = summary.pivot(index="taper_years", columns="factor", values="greco_rmse")
-        piv_s = summary.pivot(index="taper_years", columns="factor", values="species_rmse")
-        ylab = "taper T (yr)"
-    else:
-        piv_g = summary.pivot(index="baseline_age", columns="factor", values="greco_rmse")
-        piv_s = summary.pivot(index="baseline_age", columns="factor", values="species_rmse")
-        ylab = "baseline age a0"
-    for ax, piv, title in (
-        (axes[0], piv_g, "GRECO RMSE (MgC/ha)"),
-        (axes[1], piv_s, "Species RMSE (MgC/ha)"),
-    ):
-        im = ax.imshow(piv.to_numpy(float), aspect="auto", origin="lower")
-        ax.set_xticks(range(len(piv.columns)))
-        ax.set_xticklabels([f"{c:g}" for c in piv.columns])
-        ax.set_yticks(range(len(piv.index)))
-        ax.set_yticklabels([f"{i:g}" for i in piv.index])
-        ax.set_xlabel("factor f")
-        ax.set_ylabel(ylab)
-        ax.set_title(title)
-        fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
-    fig.tight_layout()
-    fig_path = out / "baseline_age_factor_vs_nfi.png"
-    fig.savefig(fig_path, dpi=150, bbox_inches="tight")
-    plt.close(fig)
-    print(f"Figure → {fig_path}")
-
-    return summary
+    c = load(central_csv)
+    q = {n: load(out_root / "delta_g" / f"net_accumulation_curves_agb_{n}.csv") for n in ("dGq25", "dGq75")}
+    both = q["dGq25"].join(q["dGq75"], lsuffix="_q25", rsuffix="_q75", how="inner")
+    out = c.join(both, how="inner")
+    for col in cols:
+        lo = out[[f"{col}_q25", f"{col}_q75"]].min(axis=1)
+        hi = out[[f"{col}_q25", f"{col}_q75"]].max(axis=1)
+        out[f"{col}_band_rel"] = (hi - lo) / out[col]
+    return out.reset_index()

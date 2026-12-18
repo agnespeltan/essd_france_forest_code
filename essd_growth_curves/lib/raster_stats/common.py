@@ -9,11 +9,10 @@ from typing import Any, Callable, Iterable
 
 import geopandas as gpd
 import numpy as np
-import numpy.ma as ma
 import pandas as pd
 import rasterio
 from rasterio.features import rasterize
-from rasterio.windows import from_bounds
+from rasterio.windows import Window, from_bounds
 
 # Config raster key → column prefix in stats parquets.
 # Short names are historical (French "biomasse"); meaning is documented in the README.
@@ -44,70 +43,87 @@ def is_excluded_tfv(tfv: Any, excluded: Iterable[str]) -> bool:
     return normalize_tfv_label(tfv) in {str(x) for x in excluded}
 
 
-def calculate_summary_statistics(
+QUANTILES = tuple(range(5, 100, 5))
+
+
+def summarize_pixels(
     data_dict: dict[str, np.ndarray],
     age_values: np.ndarray,
-    group_vars: dict[str, np.ndarray] | None = None,
+    tfv_values: np.ndarray,
     *,
-    grid: Any = None,
-    tfv: Any = None,
-    unique_id_count: int | None = None,
-    severity: Any = None,
-    include_year: bool = True,
+    grid: Any,
+    excluded_tfv: Iterable[str] = (),
 ) -> pd.DataFrame:
-    """Percentiles / count / min / max / sum per age (and optional group vars)."""
-    group_vars = group_vars or {}
-    data = pd.DataFrame()
-    # Column name "year" is historical: EFDA writes calendar disturbance year;
-    # GAMI writes stand age (years). Fit preprocess renames/derives `age`.
-    if include_year and age_values is not None:
-        data["year"] = np.asarray(age_values).ravel()
+    """Per TFV × age: count / min / max / sum and percentiles 5…95 of each variable.
 
-    for var, values in group_vars.items():
-        data[var] = np.asarray(values).ravel()
-    for key, values in data_dict.items():
-        data[key] = np.asarray(values).ravel()
-
-    required_cols = list(group_vars.keys())
-    if include_year and "year" in data.columns:
-        required_cols.append("year")
-    if required_cols:
-        data = data.dropna(subset=required_cols)
-    if data.empty:
+    Rows by TFV, then age; column ``year`` holds the age key (calendar disturbance year for
+    EFDA, GAMI age for GAMI), ``grid`` the GRECO id. One sort over 1-D pixel arrays;
+    percentiles use numpy's linear rule; NaNs are left out of every statistic.
+    """
+    tfv_values = np.asarray(tfv_values)
+    age_values = np.asarray(age_values)
+    codes = np.unique(tfv_values)
+    keep_codes = [c for c in codes if not is_excluded_tfv(c, excluded_tfv)]
+    if len(keep_codes) < len(codes):
+        sel = np.isin(tfv_values, keep_codes)
+        tfv_values, age_values = tfv_values[sel], age_values[sel]
+        data_dict = {k: np.asarray(v)[sel] for k, v in data_dict.items()}
+    if tfv_values.size == 0:
         return pd.DataFrame()
 
-    group_cols = list(group_vars.keys())
-    if include_year and "year" in data.columns:
-        group_cols.append("year")
+    order = np.lexsort((age_values, tfv_values))
+    t_sorted, a_sorted = tfv_values[order], age_values[order]
+    new = np.ones(t_sorted.size, dtype=bool)
+    new[1:] = (t_sorted[1:] != t_sorted[:-1]) | (a_sorted[1:] != a_sorted[:-1])
+    starts = np.flatnonzero(new)
+    sizes = np.diff(np.append(starts, t_sorted.size))
+    group_id = np.repeat(np.arange(starts.size), sizes)
 
-    def safe_percentile(x: pd.Series, q: float) -> float:
-        if x.notna().sum() > 0:
-            return float(np.nanpercentile(x, q))
-        return np.nan
-
-    quantiles = list(range(5, 100, 5))
-    agg_dict: dict[str, tuple[str, Any]] = {}
-    for key in data_dict:
-        agg_dict[f"{key}_count"] = (key, lambda x: int(x.notna().sum()))
-        agg_dict[f"{key}_min"] = (key, lambda x: x.min(skipna=True))
-        agg_dict[f"{key}_max"] = (key, lambda x: x.max(skipna=True))
-        agg_dict[f"{key}_sum"] = (key, lambda x: x.sum(skipna=True))
-    for q in quantiles:
+    out: dict[str, Any] = {"year": a_sorted[starts]}
+    pct: dict[str, np.ndarray] = {}
+    for key, values in data_dict.items():
+        values = np.asarray(values)
+        # Sort values inside each group; NaNs go last within their group.
+        v = values[np.lexsort((values, age_values, tfv_values))]
+        finite = ~np.isnan(v) if v.dtype.kind == "f" else np.ones(v.size, dtype=bool)
+        n = np.bincount(group_id, weights=finite, minlength=starts.size).astype(np.int64)
+        has = n > 0
+        first = v[starts]
+        last = v[starts + np.maximum(n - 1, 0)]
+        nan = np.array(np.nan, dtype=v.dtype) if v.dtype.kind == "f" else np.nan
+        out[f"{key}_count"] = n
+        out[f"{key}_min"] = np.where(has, first, nan)
+        out[f"{key}_max"] = np.where(has, last, nan)
+        out[f"{key}_sum"] = np.bincount(
+            group_id, weights=np.where(finite, v, 0).astype(np.float64), minlength=starts.size
+        ).astype(v.dtype if v.dtype.kind == "f" else np.float64)
+        q = np.asarray(QUANTILES, dtype=np.float64)[None, :] / 100.0
+        pos = q * np.maximum(n - 1, 0)[:, None]
+        lo = np.floor(pos).astype(np.int64)
+        hi = np.minimum(lo + 1, np.maximum(n - 1, 0)[:, None])
+        frac = pos - lo
+        v_lo = v[starts[:, None] + lo].astype(np.float64)
+        v_hi = v[starts[:, None] + hi].astype(np.float64)
+        p = v_lo + (v_hi - v_lo) * frac
+        p[~has] = np.nan
+        pct[key] = p
+    for j, q in enumerate(QUANTILES):
         for key in data_dict:
-            agg_dict[f"{key}_{q}th"] = (key, lambda x, q=q: safe_percentile(x, q))
+            out[f"{key}_{q}th"] = pct[key][:, j]
 
-    if group_cols:
-        summary = data.groupby(group_cols, dropna=False).agg(**agg_dict).reset_index()
-    else:
-        # Single-row aggregate if somehow no grouping columns
-        summary = data.agg(**{k: (c, f) for k, (c, f) in agg_dict.items()})
-        summary = summary.to_frame().T
-
-    summary["grid"] = grid  # GRECO region id (from shapefile GRECO / ser_num)
-    summary["severity"] = severity
-    summary["TFV"] = normalize_tfv_label(tfv)
-    summary["unique_ID_count_RS"] = unique_id_count
+    summary = pd.DataFrame(out)
+    summary["grid"] = grid
+    summary["TFV"] = [normalize_tfv_label(t) for t in t_sorted[starts]]
     return summary
+
+
+def iter_row_strips(bbox_window, rows: int = 2048):
+    """Integer sub-windows of ``bbox_window`` (full width, ``rows`` rows each) and their row slices."""
+    col_off, row_off = int(round(bbox_window.col_off)), int(round(bbox_window.row_off))
+    width, height = int(round(bbox_window.width)), int(round(bbox_window.height))
+    for r0 in range(0, height, rows):
+        h = min(rows, height - r0)
+        yield Window(col_off, row_off + r0, width, h), slice(r0, r0 + h)
 
 
 def polygon_to_raster_with_bbox(polygon, reference_raster_path: str | Path):
@@ -252,9 +268,3 @@ def run_polygon_jobs(
     del frames
     gc.collect()
     return result
-
-
-def read_window_masked(path: str | Path, window, valid_mask: np.ndarray) -> ma.MaskedArray:
-    with rasterio.open(path) as src:
-        data = src.read(1, window=window, masked=True)
-    return ma.masked_array(data, mask=~valid_mask)

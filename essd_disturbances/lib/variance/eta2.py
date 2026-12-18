@@ -68,39 +68,6 @@ def perm_p_eta2(
     return float((1 + n_ge) / (1 + n_ok))
 
 
-def mc_eta2_ci_from_se(
-    y: np.ndarray,
-    se: np.ndarray,
-    groups: dict[str, np.ndarray],
-    *,
-    n_mc: int,
-    rng: np.random.Generator,
-    clip_nonneg: bool = False,
-    clip_01_100: bool = False,
-) -> dict[str, tuple[float, float]]:
-    """95% CI of η² (%) by perturbing ``y`` within row-level SEs (Normal), recentred on the point."""
-    from lib.variance.twoway import recentred_ci
-    y = np.asarray(y, dtype=float)
-    se = np.maximum(np.asarray(se, dtype=float), 0.0)
-    w = np.ones(len(y), dtype=float)
-    store = {name: [] for name in groups}
-    for _ in range(n_mc):
-        yp = y + rng.normal(0.0, se)
-        if clip_nonneg:
-            yp = np.maximum(yp, 0.0)
-        if clip_01_100:
-            yp = np.clip(yp, 0.0, 100.0)
-        for name, g in groups.items():
-            eta = eta2_arrays(yp, w, g)
-            if np.isfinite(eta):
-                store[name].append(100.0 * eta)
-    out: dict[str, tuple[float, float]] = {}
-    for name, vals in store.items():
-        point = 100.0 * eta2_arrays(np.asarray(y, float), np.ones(len(y)), groups[name])
-        out[name] = recentred_ci(point, vals, lo_bound=0.0, hi_bound=100.0)
-    return out
-
-
 def summarize_factor_row(
     *,
     parameter: str,

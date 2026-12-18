@@ -1,22 +1,62 @@
-"""Shared constants for the NFI mean-harvest-age pipeline."""
+"""Constants of the NFI mean-harvest-age pipeline."""
 
 from __future__ import annotations
 
-# Package data/ lives next to lib/
 from pathlib import Path
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_DATA = PACKAGE_ROOT / "data"
 
-DEFAULT_MIN_COUNT = 5
-DEFAULT_AGE_OFFSET = 3
+DEFAULT_MIN_COUNT = 5            # a stratum is used only with more cored harvested trees
+DEFAULT_VISIT_INTERVAL = 5       # years between the two NFI visits of a plot
+DEFAULT_AGE_OFFSET = 2.5         # harvest falls on average half-way through that interval
+DEFAULT_FINAL_CUT_SHARE = 0.75   # final-cut-like plot: at least this share of its trees cut
 DEFAULT_MAX_AGE13 = 500
 
-# Fill level on joined harvest rows
-GAP_FILLED_SER = 0        # matched TFV×SER (direct NFI)
+# Output file names under output_dir (config ``outputs`` overrides any of them).
+DEFAULT_OUTPUTS = {
+    # 00 NFI tables
+    "ages_tfv": "age_coupe_TFV_NFI.csv",
+    "ages_greco_tfv": "age_coupe_greco_TFV_NFI.csv",
+    "ages_ser_tfv": "age_coupe_ser_TFV_NFI.csv",
+    "ages_ser_forest": "age_coupe_ser_forest_NFI.csv",
+    "ages_greco": "age_coupe_greco_NFI.csv",
+    "ages_national": "age_coupe_NFI.csv",
+    "harvest_age_diagnostics": "harvest_age_diagnostics_NFI.csv",
+    # 01 attach
+    "harvest_age_table": "mean_harvest_age.csv",
+    "harvest_age_coverage": "mean_harvest_age_coverage.csv",
+    "trends_with_harvest_age": "disturbance_trends_with_harvest_age.csv",
+    # 02 merge (inputs from essd_size_frequency / essd_disturbances, then outputs)
+    "patch_size_mle": "patch_size_selected_mle.csv",
+    "severity": "disturbance_severity.csv",
+    "trends_with_harvest_age_size_freq": "disturbance_trends_with_harvest_age_and_size_frequency.csv",
+    "trends_combined": "disturbance_trends_with_harvest_age_size_frequency_and_severity.csv",
+    # 03 sensitivity
+    "sensitivity_weighting": "harvest_age_sensitivity_weighting.csv",
+    "fill_holdout": "harvest_age_fill_holdout.csv",
+    "fill_holdout_cells": "harvest_age_fill_holdout_cells.csv",
+    # 04 figures
+    "manuscript_values": "mean_harvest_age_manuscript_values.csv",
+}
+
+FIGURE_NAMES = {
+    "fig6": "Figure_6_mean_harvest_age.png",
+    "si12": "Figure_SI12_relative_uncertainty_mean_harvest_age.png",
+    "si13": "Figure_SI13_mean_harvest_age_by_species_category.png",
+}
+
+# harvest_age_gap_filled: where a cell's value comes from
+GAP_FILLED_SER = 0        # same TFV × SER (direct NFI)
 GAP_FILLED_GRECO = 1      # same TFV × GRECO
-GAP_FILLED_NATIONAL = 2   # same TFV national
-GAP_FILLED_ALIAS_SER = 3  # alias target filled at SER from donor species
+GAP_FILLED_NATIONAL = 2   # same TFV, national
+GAP_FILLED_ALIAS_SER = 3  # alias species (DEFAULT_TFV_ALIASES) at SER
+SOURCE_LABELS = {
+    GAP_FILLED_SER: "direct",
+    GAP_FILLED_GRECO: "large region",
+    GAP_FILLED_NATIONAL: "national",
+    GAP_FILLED_ALIAS_SER: "species alias",
+}
 
 # Sparse TFV ← denser source (order matters). TFV 200 is NFI-built (80∪90), not an alias.
 DEFAULT_TFV_ALIASES: list[tuple[int, int]] = [

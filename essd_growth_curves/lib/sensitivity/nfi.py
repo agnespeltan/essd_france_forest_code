@@ -1,8 +1,9 @@
-"""NFI reference data and AGB-trajectory scores for the sensitivity tests (08).
+"""NFI reference data for the sensitivity tests (validation only; never used in the fit).
 
-NFI tables: IGN inventory results, mean BIOM_AR (t dry matter ha⁻¹) per age class
-(``figures.nfi_greco_csv`` per GRECO, ``figures.nfi_species_csv`` per species).
-Converted to above-ground carbon (MgC ha⁻¹) with the below-ground share removed.
+NFI tables: IGN aggregated inventory results, mean BIOM_AR (t dry matter ha⁻¹) per age class
+(``figures.nfi_greco_csv`` per GRECO, ``figures.nfi_species_csv`` per species). No plot data.
+Converted to above-ground carbon (MgC ha⁻¹) with the below-ground share removed; the
+≥ 60-yr class is placed at 80 yr.
 """
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from lib.fit.chapman_richards import chapman_richards
 
 CARBON = 0.475
 NFI_BG_FRAC = 1.0 - 0.221
@@ -91,103 +91,3 @@ def load_area_weights(path: Path) -> pd.DataFrame:
     area["TFV"] = area["TFV"].astype(int).astype(str)
     area = area.loc[~area["TFV"].isin(["0", "400"])]
     return area[["greco", "TFV", "area"]]
-
-
-def rs_curve_mgc(row: pd.Series, ages: np.ndarray, q: str | int = "50") -> np.ndarray:
-    q = str(int(q))
-    a, b, c = float(row[f"a_{q}"]), float(row[f"b_{q}"]), float(row[f"c_{q}"])
-    if not np.isfinite([a, b, c]).all() or b <= 0:
-        return np.full_like(ages, np.nan, dtype=float)
-    return chapman_richards(ages, a, b, c) * CARBON
-
-
-def score_vs_nfi_greco(
-    curves: pd.DataFrame,
-    nfi: pd.DataFrame,
-    area: pd.DataFrame,
-    *,
-    q: str | int = "50",
-) -> dict[str, float]:
-    cur = curves.loc[curves["gap_filled"] == 0].copy()
-    cur["TFV"] = cur["TFV"].astype(str)
-    cur["greco"] = cur["greco"].astype(str)
-    cur = cur.merge(area, on=["greco", "TFV"], how="inner")
-    if cur.empty:
-        return {"n": 0, "rmse": np.nan, "mae": np.nan, "bias": np.nan, "mape": np.nan}
-
-    y_true, y_pred = [], []
-    for greco, g_nfi in nfi.groupby("GRECO"):
-        sub = cur.loc[cur["greco"] == str(greco)]
-        if sub.empty or sub["area"].sum() <= 0:
-            continue
-        ages = g_nfi["age"].to_numpy(float)
-        preds, weights = [], []
-        for _, row in sub.iterrows():
-            preds.append(rs_curve_mgc(row, ages, q=q))
-            weights.append(float(row["area"]))
-        mix = np.average(np.vstack(preds), axis=0, weights=np.asarray(weights))
-        y_true.append(g_nfi["agbd"].to_numpy(float))
-        y_pred.append(mix)
-
-    if not y_true:
-        return {"n": 0, "rmse": np.nan, "mae": np.nan, "bias": np.nan, "mape": np.nan}
-
-    yt = np.concatenate(y_true)
-    yp = np.concatenate(y_pred)
-    ok = np.isfinite(yt) & np.isfinite(yp)
-    yt, yp = yt[ok], yp[ok]
-    err = yp - yt
-    return {
-        "n": int(ok.sum()),
-        "rmse": float(np.sqrt(np.mean(err**2))),
-        "mae": float(np.mean(np.abs(err))),
-        "bias": float(np.mean(err)),
-        "mape": float(np.mean(np.abs(err) / np.maximum(np.abs(yt), 1e-6)) * 100),
-    }
-
-
-def score_vs_nfi_species(
-    curves: pd.DataFrame,
-    nfi: pd.DataFrame,
-    area: pd.DataFrame,
-    *,
-    q: str | int = "50",
-) -> dict[str, float]:
-    cur = curves.loc[curves["gap_filled"] == 0].copy()
-    cur["TFV"] = cur["TFV"].astype(str)
-    cur["greco"] = cur["greco"].astype(str)
-    cur = cur.merge(area, on=["greco", "TFV"], how="left")
-    cur["area"] = cur["area"].fillna(1.0)
-
-    y_true, y_pred = [], []
-    for tfv, g_nfi in nfi.groupby("TFV"):
-        sub = cur.loc[cur["TFV"] == str(int(tfv))]
-        if sub.empty:
-            continue
-        ages = g_nfi["age"].to_numpy(float)
-        preds, weights = [], []
-        for _, row in sub.iterrows():
-            preds.append(rs_curve_mgc(row, ages, q=q))
-            weights.append(float(row["area"]))
-        w = np.asarray(weights)
-        if w.sum() <= 0:
-            w = np.ones_like(w)
-        mix = np.average(np.vstack(preds), axis=0, weights=w)
-        y_true.append(g_nfi["agbd"].to_numpy(float))
-        y_pred.append(mix)
-
-    if not y_true:
-        return {"n": 0, "rmse": np.nan, "mae": np.nan, "bias": np.nan, "mape": np.nan}
-
-    yt = np.concatenate(y_true)
-    yp = np.concatenate(y_pred)
-    ok = np.isfinite(yt) & np.isfinite(yp)
-    yt, yp = yt[ok], yp[ok]
-    err = yp - yt
-    return {
-        "n": int(ok.sum()),
-        "rmse": float(np.sqrt(np.mean(err**2))),
-        "mae": float(np.mean(np.abs(err))),
-        "bias": float(np.mean(err)),
-        "mape": float(np.mean(np.abs(err) / np.maximum(np.abs(yt), 1e-6)) * 100),
-    }

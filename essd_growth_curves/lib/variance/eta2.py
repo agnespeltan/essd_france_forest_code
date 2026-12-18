@@ -1,10 +1,10 @@
-"""Equal-weight one-way η² for growth-curve metrics (AGBmax, R30, t50).
+"""Equal-weight one-way η² for growth-curve metrics (R30, AGB80, t75; ``lib.fit.curves``).
 
 Matches manuscript methods: equal weight per TFV×GRECO; gap-filled excluded;
 MC 95% CI: by default each value is drawn from Normal(value, bootstrap fit SE)
-(``07_bootstrap_curves.py`` columns ``AGBmax_se_fit`` / ``R30_se_fit`` / ``t50_se_fit``);
-``mc="envelope"`` keeps the former uniform draw within the 25th–75th percentile
-curves (between-stand spread; zero width for t50 since b, c are shared).
+(``06_bootstrap.py --merge`` columns ``R30_se_fit`` / ``AGB80_se_fit`` / ``t75_se_fit``);
+``mc="envelope"`` draws uniformly within the 25th–75th percentile curves instead
+(between-stand spread).
 The CI uses the spread of the MC draws centred on the point estimate
 (``recentred_ci``): adding noise to already-noisy values pulls η² down.
 Label-permutation p-values.
@@ -17,20 +17,17 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from lib.figures.constants import RS_CARBON, RS_ENV_HI_Q, RS_ENV_LO_Q, RS_MAIN_Q, TFV_GROUP
-from lib.figures.cr import chapman_richards, param_d, t50_from_abcd
+from lib.constants import TFV_GROUP
+from lib.figures.constants import RS_CARBON, RS_ENV_HI_Q, RS_ENV_LO_Q, RS_MAIN_Q
 from lib.figures.data import load_rs_curves
+from lib.fit.curves import metrics as curve_metrics, row_params
 from lib.variance.twoway import recentred_ci
 
 
-METRICS = ("agb_max", "r30", "t50")
+METRICS = ("R30", "AGB80", "t75")
 # metric -> (bootstrap SE column in the curves CSV, in carbon units?)
-SE_COLUMNS = {"agb_max": ("AGBmax_se_fit", True), "r30": ("R30_se_fit", True), "t50": ("t50_se_fit", False)}
-METRIC_LABELS = {
-    "agb_max": "AGBmax",
-    "r30": "R30",
-    "t50": "t50",
-}
+SE_COLUMNS = {"R30": ("R30_se_fit", True), "AGB80": ("AGB80_se_fit", True), "t75": ("t75_se_fit", False)}
+METRIC_LABELS = {m: m for m in METRICS}
 
 
 def eta2_arrays(y: np.ndarray, w: np.ndarray, g: np.ndarray) -> float:
@@ -91,17 +88,6 @@ def _perm_p_eta2(
     return float((1 + n_ge) / (1 + n_ok))
 
 
-def _metric_from_abcd(a, b, c, d, *, carbon: float) -> dict[str, float]:
-    a = float(a)
-    b = float(b)
-    c = float(c)
-    d = float(d) if np.isfinite(d) else 0.0
-    agb = a * carbon
-    t50 = float(t50_from_abcd(a, b, c, d))
-    r30 = float(chapman_richards(30, a, b, c, d)) * carbon / 30.0
-    return {"agb_max": agb, "t50": t50, "r30": r30}
-
-
 def build_metric_table(
     cfg: dict[str, Any],
     *,
@@ -115,27 +101,7 @@ def build_metric_table(
 
     rows = []
     for _, r in ddf.iterrows():
-        mid = _metric_from_abcd(
-            r[f"a_{RS_MAIN_Q}"],
-            r[f"b_{RS_MAIN_Q}"],
-            r[f"c_{RS_MAIN_Q}"],
-            param_d(r, RS_MAIN_Q),
-            carbon=carbon,
-        )
-        lo = _metric_from_abcd(
-            r[f"a_{RS_ENV_LO_Q}"],
-            r[f"b_{RS_ENV_LO_Q}"],
-            r[f"c_{RS_ENV_LO_Q}"],
-            param_d(r, RS_ENV_LO_Q),
-            carbon=carbon,
-        )
-        hi = _metric_from_abcd(
-            r[f"a_{RS_ENV_HI_Q}"],
-            r[f"b_{RS_ENV_HI_Q}"],
-            r[f"c_{RS_ENV_HI_Q}"],
-            param_d(r, RS_ENV_HI_Q),
-            carbon=carbon,
-        )
+        mid, lo, hi = (curve_metrics(*row_params(r, q), scale=carbon) for q in (RS_MAIN_Q, RS_ENV_LO_Q, RS_ENV_HI_Q))
         rec = {
             "TFV": int(r["TFV"]),
             "greco": str(r["greco"]),
@@ -158,19 +124,16 @@ def compute_eta2_table(
     n_mc: int = 1000,
     n_perm: int = 1000,
     seed: int = 0,
-    n_boot: int | None = None,  # backwards-compatible alias → n_mc
     mc: str = "bootstrap",
 ) -> pd.DataFrame:
     """Equal-weight one-way η² (%) for species (TFV) and region (GRECO)."""
-    if n_boot is not None:
-        n_mc = n_boot
     df = build_metric_table(cfg, include_gap_filled=include_gap_filled)
     if df.empty:
         raise RuntimeError("No TFV×GRECO growth curves for η² (check gap-fill filter / paths)")
     if mc not in ("bootstrap", "envelope"):
         raise ValueError(f"mc must be 'bootstrap' or 'envelope', got {mc!r}")
     if mc == "bootstrap" and not all(np.isfinite(df[f"{m}_se"]).any() for m in METRICS):
-        raise RuntimeError("No bootstrap SE columns in the curves CSV: run 07_bootstrap_curves.py --merge "
+        raise RuntimeError("No bootstrap SE columns in the curves CSV: run 06_bootstrap.py --merge "
                            "or use mc='envelope'")
 
     rng_mc = np.random.default_rng(seed)
@@ -203,7 +166,7 @@ def compute_eta2_table(
             else:
                 u = rng_mc.uniform(-1.0, 1.0, size=len(y))
                 yp = y + u * half
-            yp = np.maximum(yp, 0.0) if metric != "t50" else yp
+            yp = np.maximum(yp, 0.0)
             es = eta2_arrays(yp, w, g_tfv)
             er = eta2_arrays(yp, w, g_reg)
             if np.isfinite(es):
@@ -266,13 +229,13 @@ def format_eta2_paragraph(table: pd.DataFrame) -> str:
         f"{sp_mean:.0f}±{sp_pm:.0f}% of variance in growth-curve metrics, "
         f"compared with {rg_mean:.0f}±{rg_pm:.0f}% for ecological region (95% CI). "
         f"Both factors are assessed with permutation tests: "
-        f"AGBmax (species {_p(by['agb_max'], 'species')}, region {_p(by['agb_max'], 'region')}); "
-        f"R30 (species {_p(by['r30'], 'species')}, region {_p(by['r30'], 'region')}); "
-        f"t50 (species {_p(by['t50'], 'species')}, region {_p(by['t50'], 'region')}). "
-        f"Relative weights vary by metric: AGBmax "
-        f"(species η² = {_pm(by['agb_max'], 'species')} vs. region {_pm(by['agb_max'], 'region')}); "
-        f"R30 ({_pm(by['r30'], 'species')} vs. {_pm(by['r30'], 'region')}); "
-        f"and t50 ({_pm(by['t50'], 'species')} vs. {_pm(by['t50'], 'region')})."
+        f"R30 (species {_p(by['R30'], 'species')}, region {_p(by['R30'], 'region')}); "
+        f"AGB80 (species {_p(by['AGB80'], 'species')}, region {_p(by['AGB80'], 'region')}); "
+        f"t75 (species {_p(by['t75'], 'species')}, region {_p(by['t75'], 'region')}). "
+        f"Relative weights vary by metric: R30 "
+        f"(species η² = {_pm(by['R30'], 'species')} vs. region {_pm(by['R30'], 'region')}); "
+        f"AGB80 ({_pm(by['AGB80'], 'species')} vs. {_pm(by['AGB80'], 'region')}); "
+        f"and t75 ({_pm(by['t75'], 'species')} vs. {_pm(by['t75'], 'region')})."
     )
 
 
@@ -283,13 +246,16 @@ def compute_eta2_twoway(
     n_mc: int = 1000,
     seed: int = 0,
     mc: str = "bootstrap",
+    n_boot: int = 1000,
 ) -> pd.DataFrame:
     """Two-way partition species (TFV) vs region (GRECO): unique / shared / residual (%).
 
     Same cells, equal weights and MC draws as :func:`compute_eta2_table`
-    (bootstrap SE by default); see ``lib/variance/twoway.py``.
+    (bootstrap SE by default); see ``lib/variance/twoway.py``. With ``n_boot`` > 0,
+    adds spatial block-bootstrap CIs: GRECOs resampled as blocks (``*_blk_*``), and
+    GRECOs × species categories (``*_pig_*``).
     """
-    from lib.variance.twoway import TwoWay, partition_with_ci
+    from lib.variance.twoway import TwoWay, block_bootstrap_both, partition_with_ci
 
     df = build_metric_table(cfg, include_gap_filled=include_gap_filled)
     rng = np.random.default_rng(seed)
@@ -306,5 +272,8 @@ def compute_eta2_twoway(
             half = np.nan_to_num(np.maximum(half, 0.0), nan=0.0)
             draws = [y + rng.uniform(-1.0, 1.0, len(y)) * half for _ in range(n_mc)]
         res = partition_with_ci(tw, y, draws)
+        res.update(block_bootstrap_both(y, work["TFV"].to_numpy(), work["greco"].to_numpy(),
+                                        blocks=work["greco"].to_numpy(), draws=draws,
+                                        n_boot=n_boot, seed=seed))
         rows.append({"metric": metric, "metric_label": METRIC_LABELS[metric], "mc": mc, **res})
     return pd.DataFrame(rows)

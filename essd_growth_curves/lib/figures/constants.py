@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from lib.constants import GRECO_GROUPS  # re-export (gap-fill / figures share groups)
 
 RS_MAIN_Q = "50"
 RS_ENV_LO_Q = "25"
@@ -33,36 +32,6 @@ GRECO_GROUP_COLORS = {
     "Mediterranean": "mediumorchid",
 }
 
-TFV_GROUP = {
-    1.0: "Pure deciduous",
-    6.0: "Pure deciduous",
-    9.0: "Pure deciduous",
-    10.0: "Pure deciduous",
-    14.0: "Pure deciduous",
-    19.0: "Pure deciduous",
-    49.0: "Pure deciduous",
-    100.0: "Mixed deciduous",
-    111.0: "Mixed deciduous",
-    51.0: "Pure conifers",
-    52.0: "Pure conifers",
-    53.0: "Pure conifers",
-    57.0: "Pure conifers",
-    58.0: "Pure conifers",
-    61.0: "Pure conifers",
-    63.0: "Pure conifers",
-    64.0: "Pure conifers",
-    81.0: "Pure conifers",
-    80.0: "Mixed conifers",
-    90.0: "Mixed conifers",
-    91.0: "Pure conifers",
-    200.0: "Mixed conifers",
-    222.0: "Mixed conifers",
-    310.0: "Mixed deciduous",
-    320.0: "Mixed conifers",
-    401.0: "Mixed deciduous",
-    402.0: "Mixed conifers",
-    403.0: "Mixed deciduous",
-}
 
 TFV_GROUP_COLORS = {
     "Pure deciduous": "forestgreen",

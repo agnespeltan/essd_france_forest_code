@@ -2,7 +2,7 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24394300.svg)](https://doi.org/10.5281/zenodo.24394300)
 
-Python pipelines for species- and region-specific **growth curves**, **forest age**, **disturbance** metrics, and **mean harvest age** for metropolitan French forests (30 m, reference year 2020). Companion code to Pellissier-Tanon et al., *Earth System Science Data* (submitted).
+Python pipelines for species- and region-specific **net AGB accumulation curves**, **forest age**, **disturbance** metrics, and **mean harvest age** for metropolitan French forests (30 m, reference year 2020). Companion code to Pellissier-Tanon et al., *Earth System Science Data* (submitted).
 
 **Code DOI:** [10.5281/zenodo.24394300](https://doi.org/10.5281/zenodo.24394300) · **GitHub:** https://github.com/agnespeltan/essd_france_forest_code
 
@@ -10,10 +10,10 @@ Python pipelines for species- and region-specific **growth curves**, **forest ag
 
 | Package | Role |
 |---------|------|
-| [`essd_growth_curves`](essd_growth_curves/) | EFDA/GAMI stats → Chapman–Richards AGB–age curves (GRECO × TFV) |
-| [`essd_age_maps`](essd_age_maps/) | Invert CR curves → 30 m age map (central / upper / lower) |
-| [`essd_disturbances`](essd_disturbances/) | Rates, patch sizes, AGB-loss severity (TFV × SER × agent) |
-| [`essd_harvest_age`](essd_harvest_age/) | NFI harvest ages → mean harvest age on disturbance strata (formerly `essd_rotation`) |
+| [`essd_growth_curves`](essd_growth_curves/) | EFDA/GAMI stats → net AGB accumulation curves through zero (GRECO × TFV), fitted on stand-replacing EFDA events; NFI for validation only |
+| [`essd_age_maps`](essd_age_maps/) | 30 m age maps for 2020: **stand age** (GAMI + known EFDA ages) and **biomass age** (inversion of the net accumulation curves), each with std and flags |
+| [`essd_disturbances`](essd_disturbances/) | Rates, fragment sizes, disturbance severity (TFV × SER × agent), trend and severity sensitivity tests |
+| [`essd_harvest_age`](essd_harvest_age/) | NFI harvest ages → mean harvest age on disturbance strata, SER means shrunk to GRECO (formerly `essd_rotation`) |
 | [`essd_package`](essd_package/) | Adds species and region codes to the pipeline tables, zips and checks the Zenodo deposit |
 
 Each package has `config.example.yaml`, `requirements.txt`, and its own README. Copy the example config to `config.yaml` and set local paths (inputs are not redistributed). [`ESSD_CODE_FILES.md`](ESSD_CODE_FILES.md) lists every file and what it does.
@@ -23,8 +23,8 @@ Each package has `config.example.yaml`, `requirements.txt`, and its own README. 
 Published products (CSVs + age GeoTIFFs) are on Zenodo (separate deposit from this code):
 
 - **DOI:** [10.5281/zenodo.24394141](https://doi.org/10.5281/zenodo.24394141)
-- Archives (version 2): `growth_curves.zip`, `age_map.zip`, `disturbance_rate_patches.zip`, `disturbance_severity.zip`, `mean_harvest_age.zip`, plus `tfv_codes.csv` / `ser_codes.csv`
-- Version 2 matches this code. Its README lists the changes from version 1.
+- Archives (version 3): `net_accumulation_curves.zip`, `age_map.zip`, `disturbance_rate_patches.zip`, `disturbance_severity.zip`, `mean_harvest_age.zip`, plus `tfv_codes.csv` / `ser_codes.csv`
+- Version 3 matches this code (revision after the ESSD review). Its README lists the changes from version 2.
 
 **Data license:** CC BY 4.0
 

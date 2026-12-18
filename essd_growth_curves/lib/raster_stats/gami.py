@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import gc
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-import numpy.ma as ma
 import pandas as pd
 import rasterio
 
@@ -20,11 +18,11 @@ from lib.raster_stats.agent_stack import (
 from lib.raster_stats.common import (
     build_mask_raster_map,
     build_stat_raster_map,
-    calculate_summary_statistics,
-    is_excluded_tfv,
+    iter_row_strips,
     polygon_to_raster_with_bbox,
     read_greco_polygons,
     run_polygon_jobs,
+    summarize_pixels,
 )
 
 
@@ -34,60 +32,47 @@ def process_gami_polygon(
     polygon,
     square_id: Any,
     excluded_tfv: list[str],
-    include_year: bool = True,
+    agb_positive_only: bool = False,
 ) -> pd.DataFrame:
-    """Summarize AGB by GAMI age and TFV (EFDA-free pixels only)."""
-    reference = raster_paths["TFV"]
-    polygon_raster, _, bbox_window = polygon_to_raster_with_bbox(polygon, reference)
-
-    with rasterio.open(raster_paths["TFV"]) as src_tfv, \
-         rasterio.open(raster_paths["age_gami"]) as src_age:
-
-        tfv = src_tfv.read(1, window=bbox_window, masked=True)
-        age = src_age.read(1, window=bbox_window, masked=True)
-        efda_free = efda_free_mask_from_year(raster_paths["year_efda"], bbox_window)
-
-        valid = (
-            efda_free
-            & (~age.mask)
-            & (age > 0)
-            & (~tfv.mask)
-            & (polygon_raster == 1)
-        )
-        tfv_m = ma.masked_array(tfv, mask=~valid)
-
-    data_dict: dict[str, ma.MaskedArray] = {}
-    for name in selected_stat_names:
-        with rasterio.open(raster_paths[name]) as src:
-            data_dict[name] = ma.masked_array(
-                src.read(1, window=bbox_window, masked=True), mask=~valid
-            )
-
-    frames: list[pd.DataFrame] = []
-    vals = np.asarray(tfv_m)
-    ok = (~np.ma.getmaskarray(tfv_m)) & np.isfinite(vals)
-    for tfv_code in np.unique(vals[ok]):
-        if is_excluded_tfv(tfv_code, excluded_tfv):
-            continue
-        sel = valid & (tfv_m == tfv_code)
-        if not np.any(sel):
-            continue
-        summary = calculate_summary_statistics(
-            data_dict={k: v[sel] for k, v in data_dict.items()},
-            age_values=age[sel],
-            group_vars={},
-            grid=square_id,
-            tfv=tfv_code,
-            unique_id_count=None,
-            severity=None,
-            include_year=include_year,
-        )
-        if not summary.empty:
-            frames.append(summary)
-
-    del age, data_dict, tfv_m, valid
-    gc.collect()
-    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    """Summarize AGB by GAMI age and TFV (EFDA-free pixels only, read in row strips)."""
+    polygon_raster, _, bbox_window = polygon_to_raster_with_bbox(polygon, raster_paths["TFV"])
+    parts: dict[str, list[np.ndarray]] = {"tfv": [], "age": [], **{k: [] for k in selected_stat_names}}
+    with rasterio.open(raster_paths["TFV"]) as src_tfv, rasterio.open(raster_paths["age_gami"]) as src_age:
+        srcs = {k: rasterio.open(raster_paths[k]) for k in selected_stat_names}
+        try:
+            for win, rows in iter_row_strips(bbox_window):
+                tfv = src_tfv.read(1, window=win, masked=True)
+                age = src_age.read(1, window=win, masked=True)
+                efda_free = efda_free_mask_from_year(raster_paths["year_efda"], win)
+                valid = (
+                    efda_free
+                    & ~np.ma.getmaskarray(age)
+                    & (np.ma.getdata(age) > 0)
+                    & ~np.ma.getmaskarray(tfv)
+                    & (polygon_raster[rows] == 1)
+                )
+                if not valid.any():
+                    continue
+                values = {k: src.read(1, window=win, masked=True) for k, src in srcs.items()}
+                if agb_positive_only:
+                    # test option: drop pixels with AGB ≤ 0 (they are nodata in the age map)
+                    for v in values.values():
+                        valid &= np.ma.filled(v, 0) > 0
+                # Raw values on valid pixels (a stat raster's own nodata is not masked here).
+                for k, v in values.items():
+                    parts[k].append(np.ma.getdata(v)[valid])
+                parts["tfv"].append(np.ma.getdata(tfv)[valid])
+                parts["age"].append(np.ma.getdata(age)[valid])
+        finally:
+            for src in srcs.values():
+                src.close()
+    if not parts["tfv"]:
+        return pd.DataFrame()
+    cat = {k: np.concatenate(v) for k, v in parts.items()}
+    return summarize_pixels(
+        {k: cat[k] for k in selected_stat_names}, cat["age"], cat["tfv"],
+        grid=square_id, excluded_tfv=excluded_tfv,
+    )
 
 
 def build_gami_stats(cfg: dict[str, Any], *, max_polygons: int | None = None) -> Path:
@@ -123,7 +108,7 @@ def build_gami_stats(cfg: dict[str, Any], *, max_polygons: int | None = None) ->
             "polygon": row.geometry,
             "square_id": row["square_id"],
             "excluded_tfv": sorted(excluded_tfv_set(cfg)),
-            "include_year": True,
+            "agb_positive_only": bool(cfg.get("agb_positive_only", False)),
         }
         for _, row in gdf.iterrows()
     ]
@@ -133,7 +118,7 @@ def build_gami_stats(cfg: dict[str, Any], *, max_polygons: int | None = None) ->
     run_polygon_jobs(
         worker=process_gami_polygon,
         jobs=jobs,
-        workers=int(cfg.get("workers", 4)),
+        workers=int(cfg.get("stats_workers", 4)),
         output_path=out,
         desc="build-gami",
     )

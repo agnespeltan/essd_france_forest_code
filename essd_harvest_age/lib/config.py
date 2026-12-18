@@ -1,4 +1,4 @@
-"""Load and validate YAML configuration."""
+"""Load the YAML configuration and apply defaults."""
 
 from __future__ import annotations
 
@@ -9,82 +9,63 @@ import yaml
 
 from lib.constants import (
     DEFAULT_AGE_OFFSET,
+    DEFAULT_FINAL_CUT_SHARE,
     DEFAULT_MAX_AGE13,
     DEFAULT_MIN_COUNT,
+    DEFAULT_OUTPUTS,
     DEFAULT_TFV_ALIASES,
+    DEFAULT_VISIT_INTERVAL,
     PACKAGE_DATA,
 )
 
 
 def load_config(path: str | Path) -> dict[str, Any]:
-    """Read a YAML config file and apply defaults."""
+    """Read a YAML config; missing settings and output names take the defaults."""
     config_path = Path(path).expanduser().resolve()
     if not config_path.is_file():
         raise FileNotFoundError(f"Config not found: {config_path}")
-
     with config_path.open("r", encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh) or {}
-
     if not isinstance(cfg, dict):
         raise ValueError(f"Config must be a mapping: {config_path}")
 
-    cfg.setdefault("min_count", DEFAULT_MIN_COUNT)
-    cfg.setdefault("age_offset", DEFAULT_AGE_OFFSET)
-    cfg.setdefault("max_age13", DEFAULT_MAX_AGE13)
-    cfg.setdefault("include_mixtures", True)
-    cfg.setdefault("tfv_aliases", [list(p) for p in DEFAULT_TFV_ALIASES])
-    cfg.setdefault(
-        "outputs",
-        {
-            "ages_tfv": "age_coupe_TFV_NFI.csv",
-            "ages_greco_tfv": "age_coupe_greco_TFV_NFI.csv",
-            "ages_ser_tfv": "age_coupe_ser_TFV_NFI.csv",
-            "ages_ser_forest": "age_coupe_ser_forest_NFI.csv",
-            "ages_greco": "age_coupe_greco_NFI.csv",
-            "ages_national": "age_coupe_NFI.csv",
-            "harvest_age_table": "mean_harvest_age.csv",
-            "trends_with_harvest_age": "disturbance_trends_with_harvest_age.csv",
-            "trends_with_harvest_age_size_freq": (
-                "disturbance_trends_with_harvest_age_and_size_frequency.csv"
-            ),
-            "trends_combined": (
-                "disturbance_trends_with_harvest_age_size_frequency_and_severity.csv"
-            ),
-            "patch_size_mle": "patch_size_selected_mle.csv",
-            "severity": "disturbance_severity.csv",
-        },
-    )
-
-    # Back-compat: pre-rename output keys (rotation → harvest_age) in older configs.
-    outputs = cfg["outputs"]
-    for old, new in (
-        ("rotation_table", "harvest_age_table"),
-        ("trends_with_rotation", "trends_with_harvest_age"),
-        ("trends_with_rotation_size_freq", "trends_with_harvest_age_size_freq"),
+    for key, value in (
+        ("min_count", DEFAULT_MIN_COUNT),
+        ("age_offset", DEFAULT_AGE_OFFSET),
+        ("max_age13", DEFAULT_MAX_AGE13),
+        ("final_cut_share", DEFAULT_FINAL_CUT_SHARE),
+        ("visit_interval_years", DEFAULT_VISIT_INTERVAL),
+        ("ser_shrinkage", True),
+        ("include_mixtures", True),
+        ("tfv_aliases", [list(p) for p in DEFAULT_TFV_ALIASES]),
     ):
-        if old in outputs and new not in outputs:
-            outputs[new] = outputs.pop(old)
+        cfg.setdefault(key, value)
+    cfg["outputs"] = {**DEFAULT_OUTPUTS, **(cfg.get("outputs") or {})}
 
     species = cfg.setdefault("species", {})
     species.setdefault("espar_to_tfv", str(PACKAGE_DATA / "espar_to_tfv.csv"))
     species.setdefault("espar_corr_age", str(PACKAGE_DATA / "espar_corr_age.csv"))
-
     cfg["_config_path"] = str(config_path)
     return cfg
 
 
 def output_path(cfg: dict[str, Any], key: str) -> Path:
-    """Resolve an outputs.<key> filename under output_dir."""
-    out_dir = Path(cfg["output_dir"]).expanduser()
-    name = cfg.get("outputs", {}).get(key)
+    """``output_dir`` / ``outputs.<key>``."""
+    name = cfg["outputs"].get(key)
     if not name:
         raise KeyError(f"Missing outputs.{key} in config")
-    return out_dir / name
+    return Path(cfg["output_dir"]).expanduser() / name
+
+
+def input_path(cfg: dict[str, Any], override_key: str, output_key: str) -> Path:
+    """An input CSV: explicit ``cfg[override_key]`` if set, else ``output_dir/outputs.<output_key>``."""
+    explicit = cfg.get(override_key)
+    return Path(explicit).expanduser() if explicit else output_path(cfg, output_key)
 
 
 def tfv_alias_pairs(cfg: dict[str, Any]) -> list[tuple[int, int]]:
-    """Return (target_tfv, source_tfv) pairs from config."""
-    pairs: list[tuple[int, int]] = []
+    """(target_tfv, source_tfv) pairs, in the configured order."""
+    pairs = []
     for item in cfg.get("tfv_aliases", DEFAULT_TFV_ALIASES):
         if len(item) != 2:
             raise ValueError(f"tfv_aliases entries must be [target, source], got {item}")

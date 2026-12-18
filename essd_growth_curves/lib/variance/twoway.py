@@ -151,3 +151,101 @@ def partition_with_ci(tw: TwoWay, y: np.ndarray, draws: list[np.ndarray]) -> dic
         point[f"{k}_lo"], point[f"{k}_hi"] = recentred_ci(point.get(k, np.nan), vals)
     point["n_mc"] = len(draws)
     return point
+
+
+# Spatial block bootstrap -----------------------------------------------------------
+#
+# Cells are not independent: neighbouring regions share climate, management and map
+# errors. Each replicate resamples whole spatial blocks (large ecological regions,
+# GRECO) with replacement and refits the partition. A block drawn twice enters as two
+# distinct copies (its region levels relabelled), so the number of factor levels, and
+# hence the df, stays as in the data. With ``resample_species`` the species categories
+# are resampled too (two-way "pigeonhole" bootstrap for a crossed design, Owen 2007):
+# the CI then also covers which species categories happen to be in the data, and is
+# the conservative variant. Each replicate also uses one MC draw of the measurement
+# noise, so the CI covers both sources. CIs are recentred on the point estimate as
+# above.
+
+BLOCK_CI_KEYS = CI_KEYS + ("oneway_species", "oneway_region")
+
+
+def _relabel(labels: np.ndarray, copy: int) -> np.ndarray:
+    return np.char.add(labels.astype(str), f"|{copy}")
+
+
+def block_bootstrap_ci(
+    y: np.ndarray,
+    g_a,
+    g_b,
+    g_c=None,
+    *,
+    blocks,
+    draws: list[np.ndarray] | None = None,
+    n_boot: int = 1000,
+    rng: np.random.Generator | None = None,
+    resample_species: bool = False,
+    tag: str = "blk",
+) -> dict[str, Any]:
+    """Recentred 95 % CIs of the partition under spatial block resampling.
+
+    Returns ``{key}_{tag}_lo``, ``{key}_{tag}_hi`` and ``{key}_{tag}_se`` for every key
+    in :data:`BLOCK_CI_KEYS`, plus ``n_blocks_{tag}`` and ``n_boot_{tag}``.
+    """
+    rng = rng if rng is not None else np.random.default_rng(0)
+    y = np.asarray(y, dtype=float)
+    g_a = np.asarray(g_a).astype(str)
+    g_b = np.asarray(g_b).astype(str)
+    g_c = np.asarray(g_c).astype(str) if g_c is not None else None
+    blocks = np.asarray(blocks).astype(str)
+    ublocks = np.unique(blocks)
+    rows_of_block = {b: np.flatnonzero(blocks == b) for b in ublocks}
+    uspecies = np.unique(g_a)
+    point = TwoWay(g_a, g_b, g_c).partition(y)
+    store: dict[str, list[float]] = {k: [] for k in BLOCK_CI_KEYS}
+    for i in range(n_boot):
+        yy = draws[i % len(draws)] if draws else y
+        idx_parts, reg_parts, sp_parts = [], [], []
+        for k, b in enumerate(rng.choice(ublocks, size=len(ublocks), replace=True)):
+            r = rows_of_block[b]
+            idx_parts.append(r)
+            reg_parts.append(_relabel(g_b[r], k))
+            sp_parts.append(g_a[r])
+        idx = np.concatenate(idx_parts)
+        reg = np.concatenate(reg_parts)
+        sp = np.concatenate(sp_parts)
+        if resample_species:
+            keep_idx, keep_reg, keep_sp = [], [], []
+            for j, s in enumerate(rng.choice(uspecies, size=len(uspecies), replace=True)):
+                m = sp == s
+                keep_idx.append(idx[m])
+                keep_reg.append(reg[m])
+                keep_sp.append(_relabel(sp[m], j))
+            idx = np.concatenate(keep_idx)
+            reg = np.concatenate(keep_reg)
+            sp = np.concatenate(keep_sp)
+        if len(idx) < 3:
+            continue
+        d = TwoWay(sp, reg, g_c[idx] if g_c is not None else None).partition(yy[idx])
+        for k in BLOCK_CI_KEYS:
+            if k in d and np.isfinite(d[k]):
+                store[k].append(d[k])
+    out: dict[str, Any] = {}
+    for k, vals in store.items():
+        out[f"{k}_{tag}_lo"], out[f"{k}_{tag}_hi"] = recentred_ci(point.get(k, np.nan), vals)
+        out[f"{k}_{tag}_se"] = float(np.std(vals, ddof=1)) if len(vals) > 1 else np.nan
+    out[f"n_blocks_{tag}"] = len(ublocks)
+    out[f"n_boot_{tag}"] = n_boot
+    return out
+
+
+def block_bootstrap_both(y, g_a, g_b, g_c=None, *, blocks, draws=None, n_boot=1000,
+                         seed: int = 0) -> dict[str, Any]:
+    """Region-block CIs (``_blk``) and region × species pigeonhole CIs (``_pig``)."""
+    if n_boot <= 0:
+        return {}
+    out = block_bootstrap_ci(y, g_a, g_b, g_c, blocks=blocks, draws=draws, n_boot=n_boot,
+                             rng=np.random.default_rng(seed + 7), tag="blk")
+    out.update(block_bootstrap_ci(y, g_a, g_b, g_c, blocks=blocks, draws=draws, n_boot=n_boot,
+                                  rng=np.random.default_rng(seed + 11),
+                                  resample_species=True, tag="pig"))
+    return out

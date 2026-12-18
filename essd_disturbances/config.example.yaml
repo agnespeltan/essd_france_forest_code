@@ -13,6 +13,11 @@ rasters:
   # Multi-band agent: band 1 = agent_first_year, … (1=natural wind/bb, 2=fire, 3=harvest)
   agent_multilayer: /path/to/Features_30m/Disturbances_30m/disturbance_agent_1985_2024_france_L93_30m.tif
   agb: /path/to/Features_30m/Targets_30m/AGB_Martin.tif
+  # Optional: EFDA severity stack (one band per year from 1985, ΔNBR × 1000, positive = loss,
+  # any CRS); 00 derives latest_dnbr_le<Y>_30m.tif on the TFV grid (needed by severity_min_dnbr)
+  # EFDA v3.0 severity stack on the TFV grid, warped together with the agent stack
+  # (essd_growth_curves/00a_warp_efda_v30.sh) so that pixels match one to one
+  dnbr_stack: /path/to/Features_30m/Disturbances_30m/disturbance_severity_1985_2024_france_L93_30m.tif
   # Optional pins for 00 outputs (defaults under output_dir):
   # disturbance_year:  /path/to/.../latest_disturbance_year_le2024_30m.tif
   # disturbance_agent: /path/to/.../latest_disturbance_agent_le2024_30m.tif
@@ -23,7 +28,7 @@ agent_nodata: 255
 agent_min_valid_value: 1
 # latest_year_block_size: 1024
 # force_rebuild_latest_year: false
-workers: 4
+workers: 8   # ~2–2.5 GB per worker in 01
 
 # Intermediate / final products (under output_dir)
 outputs:
@@ -33,8 +38,9 @@ outputs:
   trends: disturbance_trends.csv
   severity: disturbance_severity.csv
   figure_table: disturbance_trends_for_figures.csv
+  national_series_se: disturbance_national_series_se.csv
 
-# Required by 05_make_figures.py (Fig. 4–5, SI7–SI11)
+# Required by 08_make_figures.py (Fig. 4–5, SI7–SI11)
 figure_dir: /path/to/Resultat_France/Figures/ESSD
 
 # Kowalski / Planet severity for SI11 (Europe 10 km grid; clipped to France)
@@ -51,10 +57,44 @@ year_start: 1999
 year_end: 2024
 # MK kept only when n_years_positive >= this (mean always computed)
 min_years_ser: 10
+# Trend test: hamed_rao (autocorrelation-corrected, default) or original
+mk_test: hamed_rao
+# Benjamini–Hochberg FDR across SER cells per metric × agent (null/0 to switch off)
+trend_fdr: 0.05
+# 2020 level per agent: sen_line (Sen line at 2020), significant_line (v2.0.0 rule) or
+# period_mean (period mean rate / median patch size). Harvest has a significant trend and
+# disturbance almost every year: Sen line. Natural is episodic with no significant
+# trend: period mean (expected annual rate). <metric>_2020_line keeps the Sen-line value.
+level_mode:
+  harvest: sen_line
+  natural: period_mean
+
+# Patches: split (cut at TFV boundaries, published) or majority (one patch per
+# agent-connected component, assigned its majority TFV; writes *_majority.parquet)
+patch_tfv_mode: split
 
 # AGB severity windows (inclusive). later years = pre-disturbance reference.
 before_range: "2021-2024"
 after_range: "2016-2019"
+# Before cohort: drop pixels also disturbed within this many years before the window
+# start (needs previous_disturbance_year_*.tif from 00; 0 switches the filter off).
+before_clean_years: 20
+# An earlier detection counts only if >= this many years before the latest one
+previous_min_gap: 2
+# Severity SE: spatial block bootstrap over square tiles
+severity_tile_km: 10
+# Severity statistic copied to agb_lost (all three are written as agb_lost_<stat>):
+#   mean_q05   mean_before − ½(q05_after + mean_after)   (default; a mean, as totals need)
+#   median_q05 q50_before  − ½(q05_after + q50_after)    (v2.0.0)
+#   mean       mean_before − mean_after                 (no regrowth bound)
+severity_stat: mean_q05
+# Sensitivity only (06): keep pixels whose latest event has ΔNBR >= this, in both
+# cohorts (null = all events)
+severity_min_dnbr: null
+dnbr_stack_scale: 1000
+severity_n_boot: 200
+severity_boot_max_pixels: 200000
+seed: 0
 
 excluded_tfv:
   - 0

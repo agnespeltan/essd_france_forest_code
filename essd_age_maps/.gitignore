@@ -10,3 +10,6 @@ venv/
 *.log
 *.tmp
 _out/
+
+# Working notes and scratch figures (not published)
+_notes/

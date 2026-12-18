@@ -6,11 +6,13 @@ import numpy as np
 from scipy.optimize import curve_fit
 
 from lib.figures.constants import RS_CARBON
+from lib.fit.curves import agb, metrics
+from lib.sensitivity.metrics import series_metrics
 
 
 def chapman_richards(x, a, b, c, d=0.0):
-    """CR form used by RS fits: a*(1-exp(-b*x))**c + d (dry Mg/ha)."""
-    return a * (1.0 - np.exp(-b * x)) ** c + d
+    """RS curve: a*(1-exp(-b*x))**c + d*x (dry Mg/ha; d = 0 for CR, d >= 0 for CR + linear)."""
+    return agb(x, a, b, c, d)
 
 
 def cr_nfi(x, a, b, c):
@@ -23,31 +25,6 @@ def cr_robinson(x, a, b, k):
     return a * (1.0 - b * np.exp(-k * x)) ** (1.0 / (1.0 - 1.0 / 3.0))
 
 
-def t50_from_abcd(a, b, c, d=0.0, fraction=0.5) -> float:
-    a, b, c, d = map(float, (a, b, c, d))
-    if not np.all(np.isfinite([a, b, c, d])) or a == 0 or b <= 0 or c <= 0:
-        return float("nan")
-    target = fraction * a
-    scaled = (target - d) / a
-    if scaled <= 0:
-        return 0.0
-    if scaled >= 1:
-        return float("nan")
-    return float(-np.log(1.0 - scaled ** (1.0 / c)) / b)
-
-
-def t50_from_robinson(a, b, k, fraction=0.5) -> float:
-    a, b, k = map(float, (a, b, k))
-    if not np.all(np.isfinite([a, b, k])) or a <= 0 or k <= 0 or b <= 0:
-        return float("nan")
-    power = 1.0 / (1.0 - 1.0 / 3.0)
-    inner = float(fraction) ** (1.0 / power)
-    rem = 1.0 - inner
-    if rem <= 0 or rem >= b:
-        return float("nan")
-    return float(-np.log(rem / b) / k)
-
-
 def param_d(row, q: str) -> float:
     """Return d_q if present, else 0 (new pipeline has no d)."""
     col = f"d_{q}"
@@ -56,34 +33,32 @@ def param_d(row, q: str) -> float:
     return 0.0
 
 
-def rs_metrics(a, b, c, d=0.0, carbon: float = RS_CARBON) -> dict | None:
-    if not np.all(np.isfinite([a, b, c, d])):
+def _keys(m: dict[str, float]) -> dict[str, float] | None:
+    if not np.isfinite(m["AGB80"]):
         return None
-    return {
-        "agb_max": float(a) * carbon,
-        "r30": float(chapman_richards(30, a, b, c, d)) * carbon / 30.0,
-        "t50": t50_from_abcd(a, b, c, d),
-    }
+    return {"agb80": m["AGB80"], "r30": m["R30"], "t75": m["t75"]}
+
+
+def rs_metrics(a, b, c, d=0.0, carbon: float = RS_CARBON) -> dict | None:
+    """R30, AGB80 (MgC) and t75 of an RS curve (dry Mg/ha parameters)."""
+    if not np.all(np.isfinite(np.asarray([a, b, c, d], dtype=float))):
+        return None
+    return _keys(metrics(a, b, c, d, scale=carbon))
 
 
 def nfi_metrics(a, b, c) -> dict | None:
-    if not np.all(np.isfinite([a, b, c])):
+    """Same metrics for an NFI CR curve (already MgC/ha)."""
+    if not np.all(np.isfinite(np.asarray([a, b, c], dtype=float))):
         return None
-    return {
-        "agb_max": float(a),
-        "r30": float(cr_nfi(30, a, b, c)) / 30.0,
-        "t50": t50_from_abcd(a, b, c, 0.0),
-    }
+    return _keys(metrics(a, b, c, 0.0))
 
 
 def robinson_metrics(a, b, k) -> dict | None:
-    if not np.all(np.isfinite([a, b, k])):
+    """Same metrics for a Robinson et al. curve (MgC/ha), computed on the curve."""
+    if not np.all(np.isfinite(np.asarray([a, b, k], dtype=float))) or k <= 0:
         return None
-    return {
-        "agb_max": float(a),
-        "r30": float(cr_robinson(30, a, b, k)) / 30.0,
-        "t50": t50_from_robinson(a, b, k),
-    }
+    t = np.arange(0.0, 200.01, 0.1)
+    return _keys(series_metrics(t, cr_robinson(t, a, b, k)))
 
 
 def fit_cr3(ages, values, p0=None):
@@ -112,20 +87,6 @@ def fit_cr3(ages, values, p0=None):
         return popt
     except Exception:
         return None
-
-
-def weighted_quantiles(values, weights, probs=(0.25, 0.75)):
-    values = np.asarray(values, dtype=float)
-    weights = np.asarray(weights, dtype=float)
-    mask = np.isfinite(values) & np.isfinite(weights) & (weights > 0)
-    values, weights = values[mask], weights[mask]
-    if len(values) == 0:
-        return [float("nan") for _ in probs]
-    order = np.argsort(values)
-    values, weights = values[order], weights[order]
-    cdf = np.cumsum(weights)
-    cdf = cdf / cdf[-1]
-    return [float(np.interp(p, cdf, values)) for p in probs]
 
 
 def area_weighted_mean_std(vals, weights):

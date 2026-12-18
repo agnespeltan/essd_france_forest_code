@@ -39,7 +39,8 @@ PRODUCTS = {
     "disturbance_rate_patches.zip": ("disturbance_trends.csv", "disturbance_trends.csv", True),
     "disturbance_severity.zip": ("disturbance_severity.csv", "disturbance_severity.csv", True),
     "mean_harvest_age.zip": ("mean_harvest_age.csv", "mean_harvest_age.csv", True),
-    "growth_curves.zip": ("growth_curves_agb_greco.csv", "growth_curves_agb_greco.csv", False),
+    "net_accumulation_curves.zip": ("net_accumulation_curves_agb_greco_simple.csv",
+                                    "net_accumulation_curves_agb_greco.csv", False),
 }
 
 CODE_COLS_SER = ["TFV_num", "TFV", "TFV_name", "GRECO_num", "GRECO", "SER_num", "SER"]
@@ -94,7 +95,7 @@ def add_codes(df: pd.DataFrame, tfv: pd.DataFrame, ser: pd.DataFrame, has_ser: b
         _require(out, level_cols, "essd_disturbances/02_fit_trends.py")
         lead = lead + level_cols
     if "b_50" in out.columns:
-        _require(out, [f"R30_{q}" for q in (25, 50, 75)], "essd_growth_curves/03_fit_curves.py")
+        _require(out, [f"R30_{q}" for q in (25, 50, 75)], "essd_growth_curves/04_fit_curves.py")
     out = out[lead + [c for c in out.columns if c not in lead]]
 
     # Checks: nothing lost, every code resolved, nested regions consistent.
@@ -134,9 +135,13 @@ def write_zip(df: pd.DataFrame, zip_path: Path, inner_name: str) -> None:
         shutil.move(str(tmp_zip), zip_path)
 
 
-# Age maps, same names in Data_clean and in the deposit (essd_age_maps/lib/naming.py).
-# Inverting the 25th-percentile AGB curve gives OLDER ages (upper), the 75th YOUNGER (lower).
-AGE_FILES = ("forest_age_central.tif", "forest_age_upper.tif", "forest_age_lower.tif")
+# The two published age maps (essd_age_maps/lib/products.py): age, std and flags, path under Data_clean.
+# Same file names in Data_clean and in the deposit; the sensitivity maps are not deposited.
+AGE_FILES = tuple(
+    f"Age_map_{key}/forest_age_{key}{part}_30m.tif"
+    for key, parts in (("stand", ("", "_sd", "_flags")), ("biomass", ("", "_sd", "_flags", "_sd_flags")))
+    for part in parts
+)
 
 
 def _crc32(path: Path) -> int:
@@ -154,26 +159,26 @@ def write_age_zip(data_dir: Path, backup_dir: Path | None = None) -> None:
     age_map.zip with the same name, then checks the new zip against the tifs.
     """
     zip_path = data_dir / "age_map.zip"
-    crcs = {name: _crc32(data_dir / name) for name in AGE_FILES}
+    crcs = {Path(rel).name: _crc32(data_dir / rel) for rel in AGE_FILES}
     if zip_path.is_file():
         with zipfile.ZipFile(zip_path) as zf:
             published = {i.filename: i.CRC for i in zf.infolist()}
-        for name in AGE_FILES:
+        for name in crcs:
             ref = published.get(name)
             state = "new" if ref is None else ("unchanged" if crcs[name] == ref else "CHANGED")
             print(f"  {name}: {state} vs previous age_map.zip")
     with tempfile.TemporaryDirectory(dir=data_dir) as tmp:
         tmp_zip = Path(tmp) / zip_path.name
         with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_STORED) as zf:
-            for name in AGE_FILES:
-                zf.write(data_dir / name, arcname=name)
+            for rel in AGE_FILES:
+                zf.write(data_dir / rel, arcname=Path(rel).name)
         with zipfile.ZipFile(tmp_zip) as zf:
             assert {i.filename: i.CRC for i in zf.infolist()} == crcs, "zip members differ from the tifs"
         if zip_path.is_file() and backup_dir is not None:
             backup_dir.mkdir(parents=True, exist_ok=True)
             shutil.move(str(zip_path), backup_dir / "age_map.previous.zip")
         shutil.move(str(tmp_zip), zip_path)
-    print(f"age_map.zip: {', '.join(AGE_FILES)}")
+    print(f"age_map.zip: {', '.join(crcs)}")
 
 
 def main() -> None:
@@ -181,7 +186,7 @@ def main() -> None:
     p.add_argument("--data-dir", type=Path, default=None,
                    help="Data_clean folder (default: output_dir of essd_disturbances/config.yaml)")
     p.add_argument("--age-map", action="store_true",
-                   help="Also rebuild age_map.zip (~900 MB) with the published file names")
+                   help="Also rebuild age_map.zip (~1 GB): stand and biomass age maps with std and flags")
     p.add_argument("--backup-dir", type=Path, default=None,
                    help="Where to move the previous age_map.zip (default: overwrite)")
     args = p.parse_args()

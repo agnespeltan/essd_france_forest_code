@@ -8,7 +8,20 @@ DEFAULT_EXCLUDED_TFV = frozenset({"0", "400", "forest", "504", "506"})
 AGENT_MAP_NUMERIC = {1: "natural", 2: "natural", 3: "harvest"}
 
 # agent_class in AGB stats parquet → publishable agent label
-AGENT_MAP_STRING = {"unplanned": "natural", "harvest": "harvest", "natural": "natural"}
+AGENT_MAP_STRING = {"unplanned": "natural", "harvest": "harvest", "natural": "natural",
+                    "fire": "natural"}
+
+
+def normalize_agent(values):
+    """Agent codes (1/2/3, "1".."3", "unplanned", "fire", ...) → "natural" / "harvest".
+
+    Unknown values are returned as NaN.
+    """
+    import pandas as pd
+
+    s = pd.Series(values).astype(str).str.lower().str.strip()
+    num = pd.to_numeric(s, errors="coerce").map(AGENT_MAP_NUMERIC)
+    return num.fillna(s.map(AGENT_MAP_STRING))
 
 # Forest-type groups (TFV → broad class)
 GROUPS_FT = {

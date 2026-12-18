@@ -11,15 +11,7 @@ from typing import Any
 import pandas as pd
 
 from lib.config import output_path
-
-_AGENT_MAP = {
-    "1": "natural",
-    "2": "natural",
-    "3": "harvest",
-    "natural": "natural",
-    "unplanned": "natural",
-    "harvest": "harvest",
-}
+from lib.constants import normalize_agent
 
 _SEV_RENAME = {
     "agb_lost": "agbd_lost_conservative",
@@ -30,7 +22,7 @@ _SEV_RENAME = {
 
 
 def _norm_agent(s: pd.Series) -> pd.Series:
-    return s.astype(str).str.lower().str.strip().map(_AGENT_MAP)
+    return normalize_agent(s).set_axis(s.index)
 
 
 def build_figure_table(

@@ -48,8 +48,3 @@ def curves_path(cfg: dict[str, Any], target: str) -> Path:
     """Resolve a fitted-curves CSV path for a fit target."""
     name = (cfg.get("curves") or {})[target]
     return resolve_under(output_dir(cfg), name)
-
-
-def raster_dict(cfg: dict[str, Any]) -> dict[str, Path]:
-    """All configured rasters as absolute paths."""
-    return {key: raster_path(cfg, key) for key in (cfg.get("rasters") or {})}

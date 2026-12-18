@@ -1,34 +1,23 @@
 #!/usr/bin/env python3
-"""Aggregate NFI *harvested* tree ages → stratified harvest-age CSVs.
+"""00 — NFI harvest-age tables.
 
-Keeps only trees with ``coupe==1`` (cut between successive visits), then maps
-ESPAR→TFV via package ``data/espar_to_tfv.csv`` (pure + mixture 80/90/100) and
-``data/espar_corr_age.csv``. No Excel at runtime.
+Trees harvested between the two NFI visits, aged from their own core (AGE13) + species
+age to 1.30 m + 2.5 yr, aggregated by TFV × (national, GRECO, SER): trees, plots, mean,
+median, SD, IQR, plot-clustered SE, final/partial-cut split, per-stem mean (W).
+Also writes harvest_age_diagnostics_NFI.csv.
 """
 
 from __future__ import annotations
 
-import argparse
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lib.config import load_config
-from lib.nfi.harvest_ages import build_harvest_ages
-
-
-def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--config", type=Path, default=ROOT / "config.yaml")
-    args = p.parse_args()
-
-    cfg = load_config(args.config)
-    print("=== 00 build harvest ages ===")
-    build_harvest_ages(cfg)
-
+from lib.cli import parse_config  # noqa: E402
+from lib.nfi.harvest_ages import build_harvest_ages  # noqa: E402
 
 if __name__ == "__main__":
-    main()
+    cfg, _ = parse_config(__doc__)
+    print("=== 00 NFI harvest-age tables ===")
+    build_harvest_ages(cfg)

@@ -1,1 +1,1 @@
-"""ESSD mean-harvest-age helpers (not a pip package)."""
+"""ESSD mean-harvest-age pipeline (run the numbered scripts; not a pip package)."""

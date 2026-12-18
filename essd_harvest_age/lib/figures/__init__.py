@@ -1,5 +1,1 @@
-"""Mean-harvest-age figures."""
-
-from lib.figures.fig_harvest_age import run_figures
-
-__all__ = ["run_figures"]
+"""Fig. 6, SI12 and SI13 (step 04)."""

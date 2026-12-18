@@ -21,7 +21,13 @@ from lib.constants import (
     GAP_FILLED_NATIONAL,
     GAP_FILLED_SER,
 )
-from lib.severity.agb_loss import QUANTILE_COLS, pair_before_after
+from lib.severity.agb_loss import (
+    DEFAULT_SEVERITY_STAT,
+    QUANTILE_COLS,
+    SEVERITY_STATS,
+    pair_before_after,
+    stat_columns,
+)
 
 _KEY_COLS = ["TFV", "ser", "GRECO", "agent"]
 _OUT_COLS = [
@@ -37,9 +43,16 @@ _OUT_COLS = [
     "q50_before",
     "q05_after",
     "q50_after",
+    "mean_before",
+    "mean_after",
     "n_before",
     "n_after",
+    "severity_stat",
+    *stat_columns(),
 ]
+_ZERO_COLS = ["agb_lost", "agb_lost_error", "relative_agb_lost", "relative_agb_lost_error",
+              *stat_columns()]
+_NAN_COLS = ["q50_before", "q05_after", "q50_after", "mean_before", "mean_after"]
 
 
 def _greco_letter(ser: pd.Series) -> pd.Series:
@@ -93,6 +106,13 @@ def _aggregate_level(
         data = {c: g[c].mean() for c in QUANTILE_COLS if c in g.columns}
         if "count" in g.columns:
             data["count"] = g["count"].sum(min_count=1)
+        # Bootstrap SE of a mean of k independent SER statistics: sqrt(Σ se²) / k
+        for c in ("boot_se_q50", "boot_se_mid", "boot_se_mean", "boot_se_mid_mean"):
+            if c in g.columns:
+                se = g[c].to_numpy(dtype=float)
+                data[c] = float(np.sqrt(np.sum(se**2)) / len(se)) if np.isfinite(se).all() else np.nan
+        if "n_tiles" in g.columns:
+            data["n_tiles"] = g["n_tiles"].sum(min_count=1)
         return pd.Series(data)
 
     return sub.groupby(group_cols, sort=False).apply(_agg, include_groups=False).reset_index()
@@ -103,12 +123,13 @@ def _severity_at_level(
     before_range: str,
     after_range: str,
     group_cols: list[str],
+    stat: str = DEFAULT_SEVERITY_STAT,
 ) -> pd.DataFrame:
     before = _aggregate_level(df, before_range, group_cols)
     after = _aggregate_level(df, after_range, group_cols)
     if before.empty or after.empty:
         return pd.DataFrame()
-    return pair_before_after(before, after, group_cols)
+    return pair_before_after(before, after, group_cols, stat)
 
 
 def _ser_universe(df: pd.DataFrame) -> pd.DataFrame:
@@ -151,11 +172,6 @@ def _load_trends_table(cfg: dict[str, Any], excluded: frozenset[str]) -> pd.Data
     return tr
 
 
-def _trends_rate_universe(cfg: dict[str, Any], excluded: frozenset[str]) -> pd.DataFrame:
-    """TFV×SER×agent keys that have a disturbance rate (trends CSV)."""
-    return _load_trends_table(cfg, excluded)[_KEY_COLS].drop_duplicates()
-
-
 def _structural_zero_rate_keys(tr: pd.DataFrame) -> pd.DataFrame:
     """Trends keys with forest present but no observed disturbance."""
     if "n_years_positive" in tr.columns:
@@ -171,19 +187,17 @@ def _structural_zero_rate_keys(tr: pd.DataFrame) -> pd.DataFrame:
     return tr.loc[mask, _KEY_COLS].drop_duplicates()
 
 
-def _zero_severity_rows(keys: pd.DataFrame) -> pd.DataFrame:
+def _zero_severity_rows(keys: pd.DataFrame, stat: str = DEFAULT_SEVERITY_STAT) -> pd.DataFrame:
     """Severity = 0 (±0) where there is no disturbance to sample."""
     if keys.empty:
         return pd.DataFrame(columns=_OUT_COLS)
     out = keys.copy()
     out["gap_filled"] = GAP_FILLED_SER
-    out["agb_lost"] = 0.0
-    out["agb_lost_error"] = 0.0
-    out["relative_agb_lost"] = 0.0
-    out["relative_agb_lost_error"] = 0.0
-    out["q50_before"] = np.nan
-    out["q05_after"] = np.nan
-    out["q50_after"] = np.nan
+    for c in _ZERO_COLS:
+        out[c] = 0.0
+    for c in _NAN_COLS:
+        out[c] = np.nan
+    out["severity_stat"] = stat
     out["n_before"] = 0.0
     out["n_after"] = 0.0
     return out[_OUT_COLS]
@@ -207,17 +221,7 @@ def _expand_level_to_sers(
     if fitted.empty or leftover.empty:
         return pd.DataFrame()
 
-    sev_cols = [
-        "agb_lost",
-        "agb_lost_error",
-        "relative_agb_lost",
-        "relative_agb_lost_error",
-        "q50_before",
-        "q05_after",
-        "q50_after",
-        "n_before",
-        "n_after",
-    ]
+    sev_cols = _ZERO_COLS + _NAN_COLS + ["n_before", "n_after", "severity_stat"]
     sev_cols = [c for c in sev_cols if c in fitted.columns]
     keep = level_cols + ["agent"] + sev_cols
     fit = fitted[keep].copy()
@@ -246,6 +250,7 @@ def _fill_greco_national(
     leftover: pd.DataFrame,
     before_range: str,
     after_range: str,
+    stat: str = DEFAULT_SEVERITY_STAT,
 ) -> list[pd.DataFrame]:
     """GRECO then national expand onto ``leftover`` keys; return new part frames."""
     parts: list[pd.DataFrame] = []
@@ -255,7 +260,7 @@ def _fill_greco_national(
     done = leftover.iloc[0:0].copy()
     rem = leftover
 
-    fit_g = _severity_at_level(df, before_range, after_range, ["TFV", "GRECO", "agent"])
+    fit_g = _severity_at_level(df, before_range, after_range, ["TFV", "GRECO", "agent"], stat)
     exp_g = _expand_level_to_sers(fit_g, rem, ["TFV", "GRECO"], GAP_FILLED_GRECO)
     if not exp_g.empty:
         parts.append(exp_g)
@@ -263,7 +268,7 @@ def _fill_greco_national(
         rem = _leftover_keys(leftover, done)
 
     if not rem.empty:
-        fit_f = _severity_at_level(df, before_range, after_range, ["TFV", "agent"])
+        fit_f = _severity_at_level(df, before_range, after_range, ["TFV", "agent"], stat)
         exp_f = _expand_level_to_sers(fit_f, rem, ["TFV"], GAP_FILLED_NATIONAL)
         if not exp_f.empty:
             parts.append(exp_f)
@@ -297,6 +302,10 @@ def compute_severity(cfg: dict[str, Any]) -> Path:
     before_range = str(cfg["before_range"])
     after_range = str(cfg["after_range"])
     excluded = excluded_tfv_set(cfg)
+    stat = str(cfg.get("severity_stat", DEFAULT_SEVERITY_STAT))
+    if stat not in SEVERITY_STATS:
+        raise ValueError(f"severity_stat must be one of {tuple(SEVERITY_STATS)}, got {stat!r}")
+    print(f"Severity statistic: {stat} (all of {', '.join(SEVERITY_STATS)} written as columns)")
 
     counts_raw = cfg.get("agb_counts_parquet")
     counts_path = Path(counts_raw).expanduser() if counts_raw else None
@@ -310,7 +319,7 @@ def compute_severity(cfg: dict[str, Any]) -> Path:
 
     # --- SER: both windows must exist (inner join in pair_before_after) ---
     ser_cols = ["TFV", "ser", "GRECO", "agent"]
-    fit_ser = _severity_at_level(df, before_range, after_range, ser_cols)
+    fit_ser = _severity_at_level(df, before_range, after_range, ser_cols, stat)
     if not fit_ser.empty:
         fit_ser = fit_ser.copy()
         fit_ser["gap_filled"] = GAP_FILLED_SER
@@ -320,7 +329,7 @@ def compute_severity(cfg: dict[str, Any]) -> Path:
         done = pd.DataFrame(columns=_KEY_COLS)
 
     leftover = _leftover_keys(universe, done)
-    parts.extend(_fill_greco_national(df, leftover, before_range, after_range))
+    parts.extend(_fill_greco_national(df, leftover, before_range, after_range, stat))
 
     if not parts:
         raise RuntimeError("No severity results produced; check inputs and exclusions.")
@@ -341,7 +350,7 @@ def compute_severity(cfg: dict[str, Any]) -> Path:
 
     n_rate_fill = len(rate_leftover)
     if n_rate_fill:
-        extra = _fill_greco_national(df, rate_leftover, before_range, after_range)
+        extra = _fill_greco_national(df, rate_leftover, before_range, after_range, stat)
         if extra:
             parts.extend(extra)
             result = _align_parts(parts)
@@ -360,7 +369,7 @@ def compute_severity(cfg: dict[str, Any]) -> Path:
         done["ser"] = pd.to_numeric(done["ser"], errors="coerce")
         zero_need = _leftover_keys(zero_keys, done)
         if not zero_need.empty:
-            result = pd.concat([result, _zero_severity_rows(zero_need)], ignore_index=True)
+            result = pd.concat([result, _zero_severity_rows(zero_need, stat)], ignore_index=True)
         zk = zero_keys.copy()
         zk["ser"] = pd.to_numeric(zk["ser"], errors="coerce")
         result["ser"] = pd.to_numeric(result["ser"], errors="coerce")
@@ -368,13 +377,8 @@ def compute_severity(cfg: dict[str, Any]) -> Path:
         zmask = result["_zero"].fillna(0) == 1
         n_zero = int(zmask.sum())
         result.loc[zmask, "gap_filled"] = GAP_FILLED_SER
-        result.loc[zmask, "agb_lost"] = 0.0
-        result.loc[zmask, "agb_lost_error"] = 0.0
-        result.loc[zmask, "relative_agb_lost"] = 0.0
-        result.loc[zmask, "relative_agb_lost_error"] = 0.0
-        result.loc[zmask, "q50_before"] = np.nan
-        result.loc[zmask, "q05_after"] = np.nan
-        result.loc[zmask, "q50_after"] = np.nan
+        result.loc[zmask, _ZERO_COLS] = 0.0
+        result.loc[zmask, _NAN_COLS] = np.nan
         result.loc[zmask, "n_before"] = 0.0
         result.loc[zmask, "n_after"] = 0.0
         result = result.drop(columns=["_zero"]).drop_duplicates(_KEY_COLS, keep="last")

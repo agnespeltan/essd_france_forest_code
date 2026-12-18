@@ -1,7 +1,5 @@
 numpy
 pandas
 pyyaml
-pyarrow
 geopandas
 matplotlib
-scipy

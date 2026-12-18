@@ -7,8 +7,6 @@ from typing import Any
 
 import yaml
 
-from lib.naming import age_tile_filename, fixed_age_filename, weighted_age_filename
-
 
 def _as_path(value: str | Path) -> Path:
     return Path(value).expanduser().resolve()
@@ -34,31 +32,13 @@ def load_config(path: str | Path) -> dict[str, Any]:
     if not isinstance(cfg, dict):
         raise ValueError(f"Config must be a mapping: {config_path}")
 
-    cfg.setdefault("quantile", 50)
-    cfg.setdefault("use_thinning", False)
-    cfg.setdefault("not_corrected", True)
-    cfg.setdefault("include_bef", True)
-    cfg.setdefault("use_forest_aggregates", False)
     cfg.setdefault("max_distance_km", 30)
-    cfg.setdefault("tile_size", 16384)  # 02 blend spatial tiles
-    cfg.setdefault("block_size", 2048)  # 01 weight-masked invert blocks
     # Years for which age==0 & AGB==0 is kept (recent clearcuts); also sets le{max} year map.
     cfg.setdefault("disturbance_keep_years", [2019, 2020, 2021])
     cfg.setdefault("agent_first_year", 1985)
-    cfg.setdefault("workers", 1)
-    cfg.setdefault("low_memory", True)
     cfg.setdefault("force", False)
-    cfg.setdefault(
-        "outputs",
-        {
-            # Under output_dir (Data_clean), same as other essd_* products
-            "weights_dir": "GRECO",
-            "tiles_dir": "Age_tiles",
-            "weighted": None,
-            "fixed": None,
-        },
-    )
-    cfg.setdefault("growth_curves_csv", "growth_curves_agb_greco.csv")
+    cfg.setdefault("outputs", {"weights_dir": "GRECO"})  # under output_dir (Data_clean)
+    cfg.setdefault("growth_curves_csv", "net_accumulation_curves_agb_greco_simple.csv")
     cfg["_config_path"] = str(config_path)
     return cfg
 
@@ -82,10 +62,14 @@ def output_dir(cfg: dict[str, Any]) -> Path:
     return _as_path(cfg["output_dir"])
 
 
-def figure_dir(cfg: dict[str, Any]) -> Path | None:
-    if not cfg.get("figure_dir"):
-        return None
-    return _as_path(cfg["figure_dir"])
+def product_dir(cfg: dict[str, Any], rel, window=None) -> Path:
+    """Output folder ``rel`` (absolute, or under output_dir) [/window_ROW0_COL0], created."""
+    p = Path(rel)
+    d = p if p.is_absolute() else output_dir(cfg) / p
+    if window:
+        d = d / f"window_{window[0]}_{window[1]}"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 def weights_dir(cfg: dict[str, Any]) -> Path:
@@ -96,34 +80,9 @@ def weights_dir(cfg: dict[str, Any]) -> Path:
     return p.resolve() if p.is_absolute() else resolve_under(output_dir(cfg), p)
 
 
-def tiles_dir(cfg: dict[str, Any]) -> Path:
-    outs = cfg.get("outputs", {})
-    name = outs.get("tiles_dir", "Age_tiles")
-    p = Path(name)
-    return p.resolve() if p.is_absolute() else resolve_under(output_dir(cfg), p)
-
-
-def weighted_age_path(cfg: dict[str, Any]) -> Path:
-    outs = cfg.get("outputs", {})
-    name = outs.get("weighted") or weighted_age_filename(cfg)
-    p = Path(name)
-    return p.resolve() if p.is_absolute() else resolve_under(output_dir(cfg), p)
-
-
-def fixed_age_path(cfg: dict[str, Any]) -> Path:
-    outs = cfg.get("outputs", {})
-    name = outs.get("fixed") or fixed_age_filename(cfg)
-    p = Path(name)
-    return p.resolve() if p.is_absolute() else resolve_under(output_dir(cfg), p)
-
-
-def age_tile_path(cfg: dict[str, Any], greco_id: str) -> Path:
-    return tiles_dir(cfg) / age_tile_filename(cfg, greco_id)
-
-
 def growth_curves_path(cfg: dict[str, Any]) -> Path:
     """Fitted CR curves CSV (default: essd_growth_curves product under output_dir)."""
-    name = cfg.get("growth_curves_csv", "growth_curves_agb_greco.csv")
+    name = cfg.get("growth_curves_csv", "net_accumulation_curves_agb_greco_simple.csv")
     p = Path(name).expanduser()
     if p.is_absolute():
         return p.resolve()

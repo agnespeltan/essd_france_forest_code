@@ -25,10 +25,8 @@ def load_config(path: str | Path) -> dict[str, Any]:
     cfg.setdefault("workers", 4)
     cfg.setdefault("reference_year", 2020)
     cfg.setdefault("min_age_gami", 35)
-    cfg.setdefault("age_baseline_age", 2)
-    cfg.setdefault("age_baseline_factor", 0.85)
+    cfg.setdefault("min_age_efda", 2)
     cfg.setdefault("r2_min", 0.2)
-    cfg.setdefault("r2_75_min", 0.2)  # legacy alias; prefer r2_min
     cfg.setdefault("excluded_tfv", sorted(DEFAULT_EXCLUDED_TFV))
     cfg.setdefault("fit_targets", ["agb"])
     cfg.setdefault(
@@ -41,7 +39,7 @@ def load_config(path: str | Path) -> dict[str, Any]:
     cfg.setdefault(
         "curves",
         {
-            "agb": "growth_curves_agb_greco.csv",
+            "agb": "net_accumulation_curves_agb_greco.csv",
         },
     )
     cfg["_config_path"] = str(config_path)

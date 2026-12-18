@@ -1,4 +1,4 @@
-"""Paper figures: Fig. 2, SI1, SI2 (self-contained; used by 05_make_figures.py).
+"""Paper figures: Fig. 2, SI1, SI2 (self-contained; used by 08_figures.py).
 
 Adapted from ``Figures/Fig_age_distribution.py`` panels for AGB growth curves.
 """
@@ -16,6 +16,7 @@ from matplotlib.gridspec import GridSpec
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 
+from lib.constants import GRECO_GROUPS, TFV_GROUP
 from lib.figures.constants import (
     BUBBLE_ALPHA,
     DICT_GROUP_EN,
@@ -23,7 +24,6 @@ from lib.figures.constants import (
     FS_T,
     GRECO_GROUP_COLORS,
     GRECO_GROUP_ORDER,
-    GRECO_GROUPS,
     GRECO_LETTER_COLORS,
     GRECO_LETTERS,
     REGIONAL_PANELS,
@@ -31,7 +31,6 @@ from lib.figures.constants import (
     RS_ENV_HI_Q,
     RS_ENV_LO_Q,
     RS_MAIN_Q,
-    TFV_GROUP,
     TFV_GROUP_COLORS,
     TFV_GROUP_ORDER,
     VALIDATION_SPECIES,
@@ -42,8 +41,9 @@ from lib.figures.cr import (
     cr_nfi,
     fit_cr3,
     param_d,
-    t50_from_abcd,
+    rs_metrics,
 )
+from lib.fit.curves import row_params
 from lib.figures.data import (
     load_area_tfv_greco,
     load_greco_gdf,
@@ -370,9 +370,9 @@ def plot_figure2(ctx: dict[str, Any], fig_dir: Path) -> Path:
         sources.append("NFI species")
     markers = {"RS GRECO-TFV": "D", "NFI species": "o"}
     param_specs = [
-        ("agb_max", r"$AGB_{max}$ (MgC ha$^{-1}$)"),
+        ("agb80", r"$AGB_{80}$ (MgC ha$^{-1}$)"),
         ("r30", r"$R_{30}$ (MgC ha$^{-1}$ yr$^{-1}$)"),
-        ("t50", r"$t_{50}$ (years)"),
+        ("t75", r"$t_{75}$ (years)"),
     ]
     tfv_order = [g for g in TFV_GROUP_ORDER if g in set(gc_met["tfv_group"].dropna())]
     met_stats: dict[str, list] = {p: [] for p, _ in param_specs}
@@ -468,28 +468,9 @@ def plot_figure2(ctx: dict[str, Any], fig_dir: Path) -> Path:
 def plot_figure_si1(ctx: dict[str, Any], fig_dir: Path) -> Path:
     ddf = ctx["ddf"].copy()
     area = ctx["area"]
-    ddf["agb_max"] = pd.to_numeric(ddf[f"a_{RS_MAIN_Q}"], errors="coerce") * RS_CARBON
-    ddf["t50"] = ddf.apply(
-        lambda r: t50_from_abcd(
-            r[f"a_{RS_MAIN_Q}"],
-            r[f"b_{RS_MAIN_Q}"],
-            r[f"c_{RS_MAIN_Q}"],
-            param_d(r, RS_MAIN_Q),
-        ),
-        axis=1,
-    )
-    ddf["r30"] = ddf.apply(
-        lambda r: chapman_richards(
-            30,
-            r[f"a_{RS_MAIN_Q}"],
-            r[f"b_{RS_MAIN_Q}"],
-            r[f"c_{RS_MAIN_Q}"],
-            param_d(r, RS_MAIN_Q),
-        )
-        * RS_CARBON
-        / 30.0,
-        axis=1,
-    )
+    met = ddf.apply(lambda r: rs_metrics(*row_params(r, RS_MAIN_Q)) or {}, axis=1, result_type="expand")
+    for col in ("agb80", "t75", "r30"):
+        ddf[col] = met[col] if col in met.columns else np.nan
     ddf["r2"] = pd.to_numeric(ddf.get("R2_50", ddf.get("R2_75")), errors="coerce")
     # Metrics: all GRECO with a curve (incl. gap-filled). Weights = mask area of those GRECO.
     merged = ddf.merge(area, on=["TFV", "greco"], how="inner")
@@ -515,7 +496,7 @@ def plot_figure_si1(ctx: dict[str, Any], fig_dir: Path) -> Path:
             "tfv_group": tfv_group,
             "area": full if full > 0 else float(np.nansum(w)),
         }
-        for col in ("agb_max", "t50", "r30", "r2"):
+        for col in ("agb80", "t75", "r30", "r2"):
             vals = grp[col].to_numpy(float)
             ok = np.isfinite(vals) & np.isfinite(w) & (w > 0)
             if not ok.any():
@@ -537,8 +518,8 @@ def plot_figure_si1(ctx: dict[str, Any], fig_dir: Path) -> Path:
     axes = [fig.add_subplot(gs[0, i]) for i in range(4)]
     # (key, xlabel, lo_floor, panel) — xlim covers full mean±SD; ticks via MaxNLocator.
     cfg = [
-        ("agb_max", r"$AGB_{max}$ (MgC ha$^{-1}$)", 0.0, "a"),
-        ("t50", r"$t_{50}$ (years)", 0.0, "b"),
+        ("agb80", r"$AGB_{80}$ (MgC ha$^{-1}$)", 0.0, "a"),
+        ("t75", r"$t_{75}$ (years)", 0.0, "b"),
         ("r30", r"$R_{30}$ (MgC ha$^{-1}$ yr$^{-1}$)", 0.0, "c"),
         ("r2", r"$R^2$", None, "d"),
     ]
@@ -646,7 +627,7 @@ def plot_figure_si2(ctx: dict[str, Any], fig_dir: Path) -> Path:
             "greco_group": GRECO_GROUPS.get(g, np.nan),
             "area": float(ww.sum()),
         }
-        for p in ("agb_max", "r30", "t50"):
+        for p in ("agb80", "r30", "t75"):
             v = sub[p].to_numpy(float)
             ok = np.isfinite(v) & (ww > 0)
             rec[p] = float(np.average(v[ok], weights=ww[ok])) if ok.any() else np.nan
@@ -684,9 +665,9 @@ def plot_figure_si2(ctx: dict[str, Any], fig_dir: Path) -> Path:
         if any(g in set(df["greco_group"].dropna()) for df in plot.values() if not df.empty)
     ]
     specs = [
-        ("agb_max", r"$AGB_{max}$ (MgC ha$^{-1}$)"),
+        ("agb80", r"$AGB_{80}$ (MgC ha$^{-1}$)"),
         ("r30", r"$R_{30}$ (MgC ha$^{-1}$ yr$^{-1}$)"),
-        ("t50", r"$t_{50}$ (years)"),
+        ("t75", r"$t_{75}$ (years)"),
     ]
 
     fig, axes = plt.subplots(1, 3, figsize=(12.0, 3.8))
@@ -778,7 +759,7 @@ def _build_tfv_metrics(ddf, area, nfi_species) -> pd.DataFrame:
             "tfv_group": sub["tfv_group"].iloc[0],
             "area": float(ww.sum()),
         }
-        for p in ("agb_max", "r30", "t50"):
+        for p in ("agb80", "r30", "t75"):
             v = sub[p].to_numpy(float)
             ok = np.isfinite(v) & (ww > 0)
             rec[p] = float(np.average(v[ok], weights=ww[ok])) if ok.any() else np.nan

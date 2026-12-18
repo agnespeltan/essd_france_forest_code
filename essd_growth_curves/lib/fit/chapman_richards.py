@@ -1,4 +1,4 @@
-"""3-parameter Chapman–Richards fitting (shared b,c; monotone a; unweighted)."""
+"""Chapman–Richards fit per stratum (shared b, c; monotone a; unweighted) and the quantile series."""
 
 from __future__ import annotations
 
@@ -171,35 +171,25 @@ def _extra_starts(series, y_scale, a_lo, a_hi, b_bounds, c_bounds) -> list[np.nd
     return out
 
 
-def fit_quantiles(
+def build_series(
     filtered_df: pd.DataFrame,
     target: str,
     quantiles: Iterable[float] = FIT_QUANTILES,
     *,
     trim: dict[str, Any] | None = None,
-    b_min: float | None = None,
-) -> dict[float, dict[str, Any]]:
-    """
-    ``trim``: optional ``{"age": 90.0 | None, "delta": 0.05, "patience": 1}`` for
-    ``trim_decreasing_tail``; ``age=None`` disables the trim. Defaults reproduce the
-    published fits. ``b_min`` (yr⁻¹) overrides the lower bound on b (default 0.01).
+    trim_on: str | None = None,
+) -> list[dict[str, Any]]:
+    """Per-quantile (age, value) series used by the fits, sorted by τ.
 
-    Joint CR fit: shared ``(b, c)``, monotone ``a(τ)`` on the original scale,
-    equal (unweighted) residuals.
-
-    Scaling uses one shared ``ymax`` across τ so ordered ``a_norm`` stays ordered
-    after back-transform. Starts: the mid-quantile NLS warm start plus
-    ``_extra_starts`` (18 points); the lowest-cost solution is kept.
+    ``trim`` as in ``fit_quantiles``. ``trim_on``: optional column with the ages the tail trim
+    is applied to (e.g. ``age_raw``, the unshifted ages); the fitted ages stay ``age``.
     """
     taus = [float(t) for t in quantiles]
     trim = {**DEFAULT_TRIM, **(trim or {})}
     trim_age = None if trim["age"] is None else float(trim["age"])
     trim_delta, trim_patience = float(trim["delta"]), int(trim["patience"])
     ages_all = filtered_df["age"].to_numpy(dtype=float)
-    a_lo, b_lo, c_lo = _bounds_for_target(target)[0]
-    a_hi, b_hi, c_hi = _bounds_for_target(target)[1]
-    if b_min is not None:
-        b_lo = float(b_min) * 10.0  # ages are scaled by 1/10 in the fit
+    ages_trim = ages_all if trim_on is None else filtered_df[trim_on].to_numpy(dtype=float)
 
     series: list[dict[str, Any]] = []
     for tau in taus:
@@ -209,26 +199,62 @@ def fit_quantiles(
             ok = np.isfinite(ages_all)
             order = np.argsort(ages_all[ok])
             x, y = ages_all[ok][order], y_all[ok][order]
-        else:
+        elif trim_on is None:
             x, y = trim_decreasing_tail(
                 ages_all, y_all, x_threshold=trim_age, delta=trim_delta, patience=trim_patience
             )
+        else:
+            xt, _ = trim_decreasing_tail(
+                ages_trim, y_all, x_threshold=trim_age, delta=trim_delta, patience=trim_patience
+            )
+            keep = np.isin(ages_trim, xt)
+            order = np.argsort(ages_all[keep])
+            x, y = ages_all[keep][order], y_all[keep][order]
         if len(x) < 3 or not np.isfinite(y).any() or np.nanmax(y) <= 0:
             continue
-        series.append(
-            {
-                "tau": tau,
-                "x": x,
-                "y": y,
-                "ymax": float(np.nanmax(y)),
-                "x_scaled": x / 10.0,
-            }
-        )
+        series.append({"tau": tau, "x": x, "y": y, "ymax": float(np.nanmax(y)), "x_scaled": x / 10.0})
+    series.sort(key=lambda s: s["tau"])
+    return series
+
+
+def fit_quantiles(
+    filtered_df: pd.DataFrame,
+    target: str,
+    quantiles: Iterable[float] = FIT_QUANTILES,
+    *,
+    trim: dict[str, Any] | None = None,
+    b_min: float | None = None,
+    c_min: float | None = None,
+    trim_on: str | None = None,
+    c_max: float | None = None,
+) -> dict[float, dict[str, Any]]:
+    """
+    ``trim``: optional ``{"age": 90.0 | None, "delta": 0.05, "patience": 1}`` for
+    ``trim_decreasing_tail``; ``age=None`` disables the trim (default: trim
+    above 90 yr). ``b_min`` (yr⁻¹) overrides the lower bound on b (default 0.01);
+    ``c_min`` / ``c_max`` override the bounds on c (default 0.1, 10). ``trim_on``: see ``build_series``.
+
+    Joint CR fit: shared ``(b, c)``, monotone ``a(τ)`` on the original scale,
+    equal (unweighted) residuals.
+
+    Scaling uses one shared ``ymax`` across τ so ordered ``a_norm`` stays ordered
+    after back-transform. Starts: the mid-quantile NLS warm start plus
+    ``_extra_starts`` (18 points); the lowest-cost solution is kept.
+    """
+    a_lo, b_lo, c_lo = _bounds_for_target(target)[0]
+    a_hi, b_hi, c_hi = _bounds_for_target(target)[1]
+    if b_min is not None:
+        b_lo = float(b_min) * 10.0  # ages are scaled by 1/10 in the fit
+    if c_min is not None:
+        c_lo = float(c_min)
+    if c_max is not None:
+        c_hi = float(c_max)
+
+    series = build_series(filtered_df, target, quantiles, trim=trim, trim_on=trim_on)
 
     if len(series) < 2:
         return {}
 
-    series.sort(key=lambda s: s["tau"])
     n_tau = len(series)
     y_scale = float(max(s["ymax"] for s in series))
     for s in series:
@@ -240,13 +266,13 @@ def fit_quantiles(
             chapman_richards,
             mid["x_scaled"],
             mid["y_scaled"],
-            p0=[1.0, 1.0, 3.0],
+            p0=[1.0, 1.0, min(max(3.0, c_lo), c_hi)],
             bounds=([a_lo, b_lo, c_lo], [a_hi, b_hi, c_hi]),
             maxfev=5000,
         )
         a0_mid, b0, c0 = map(float, p0_mid)
     except Exception:  # noqa: BLE001
-        a0_mid, b0, c0 = 1.0, 1.0, 3.0
+        a0_mid, b0, c0 = 1.0, 1.0, min(max(3.0, c_lo), c_hi)
 
     a0 = np.array([s["ymax"] / mid["ymax"] * a0_mid for s in series], dtype=float)
     a0 = np.maximum.accumulate(np.clip(a0, a_lo + 1e-6, a_hi - 1e-6))
@@ -316,7 +342,7 @@ def results_to_row(
     meta: dict[str, Any],
     quantiles: Iterable[float] = FIT_QUANTILES,
 ) -> pd.DataFrame:
-    """Flatten fitted quantiles + metadata into a one-row DataFrame (no d columns)."""
+    """Flatten fitted quantiles + metadata into a one-row DataFrame (d and metrics added by the caller)."""
     row: dict[str, Any] = dict(meta)
     for tau in quantiles:
         suffix = str(int(100 * float(tau)))
@@ -327,8 +353,6 @@ def results_to_row(
                 f"a_error_{suffix}", f"b_error_{suffix}", f"c_error_{suffix}",
                 f"R2_{suffix}", f"D2_{suffix}", f"MAE_{suffix}", f"RMSE_{suffix}",
                 f"MBE_{suffix}", f"MPB_{suffix}", f"slope_bias_{suffix}",
-                f"t50_{suffix}", f"t90_{suffix}", f"R30_{suffix}",
-                f"tau_{suffix}", f"egr_{suffix}",
             ):
                 row[key] = np.nan
             continue
@@ -349,11 +373,6 @@ def results_to_row(
         row[f"MPB_{suffix}"] = values["MPB"]
         row[f"slope_bias_{suffix}"] = values["slope_bias"]
 
-        row[f"t50_{suffix}"] = (-np.log(1.0 - 0.5 ** (1.0 / c)) / b) if a > 0 and b > 0 and c > 0 else np.nan
-        row[f"t90_{suffix}"] = (-np.log(1.0 - 0.9 ** (1.0 / c)) / b) if a > 0 and b > 0 and c > 0 else np.nan
-        row[f"R30_{suffix}"] = (a * (1.0 - np.exp(-30.0 * b)) ** c) / 30.0 if b > 0 else np.nan
-        row[f"tau_{suffix}"] = np.log(c) / b if b > 0 and c > 0 else np.nan
-        row[f"egr_{suffix}"] = a * b * c
 
     row["gap_filled"] = 0
     return pd.DataFrame([row])

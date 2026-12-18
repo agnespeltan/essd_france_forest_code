@@ -23,8 +23,23 @@ def main() -> None:
         default=ROOT / "config.yaml",
         help="YAML config (default: ./config.yaml)",
     )
+    p.add_argument(
+        "--patches",
+        type=Path,
+        default=None,
+        help="Patches parquet (default: from config), e.g. disturbance_patches_majority.parquet",
+    )
+    p.add_argument(
+        "--trends-out",
+        default=None,
+        help="Trends CSV file name under output_dir (default: outputs.trends)",
+    )
     args = p.parse_args()
     cfg = load_config(args.config)
+    if args.patches is not None:
+        cfg["patches_parquet"] = str(args.patches.expanduser())
+    if args.trends_out:
+        cfg["outputs"] = {**cfg["outputs"], "trends": args.trends_out}
     path = fit_trends(cfg)
     print(f"Done: {path}")
 

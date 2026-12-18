@@ -9,176 +9,35 @@ import numpy as np
 import pandas as pd
 
 from lib.config import output_path
-from lib.levels import PATCH_PIXEL_AREA_HA, _fitted_or_fallback
+from lib.figures.common import (
+    AGBD_LOSS_COLUMN as AGBD_LOSS,
+    RATE_X_SEVERITY_COLUMN as RATE_X_SEV,
+    RELATIVE_AGBD_LOSS_COLUMN as REL_AGBD_LOSS,
+    TFV_GROUP_ORDER,
+    dict_group_tfvs as DICT_GROUP_TFVS,
+)
+from lib.figures.metrics import add_row_metrics as _row_metrics
+from lib.figures.metrics import add_row_trend_ratios, to_carbon_severity
+from lib.levels import DEFAULT_LEVEL_MODE, normalize_level_mode
 from lib.figures.prepare_table import build_figure_table, _norm_agent
 from lib.variance.eta2 import eta2_arrays, eta2_equal, perm_p_eta2, summarize_factor_row
 from lib.variance.twoway import recentred_ci
 
-CARBON_FRACTION = 0.475
 
-TFV_GROUP_ORDER = [
-    "Pure deciduous",
-    "Pure conifers",
-    "Mixed deciduous",
-    "Mixed conifers",
-]
-
-DICT_GROUP_TFVS = {
-    0.0: "Other",
-    1.0: "Pure deciduous",
-    6.0: "Pure deciduous",
-    9.0: "Pure deciduous",
-    10.0: "Pure deciduous",
-    14.0: "Pure deciduous",
-    19.0: "Pure deciduous",
-    49.0: "Pure deciduous",
-    100.0: "Mixed deciduous",
-    111.0: "Mixed deciduous",
-    51.0: "Pure conifers",
-    52.0: "Pure conifers",
-    53.0: "Pure conifers",
-    57.0: "Pure conifers",
-    58.0: "Pure conifers",
-    81.0: "Pure conifers",
-    80.0: "Mixed conifers",
-    61.0: "Pure conifers",
-    63.0: "Pure conifers",
-    64.0: "Pure conifers",
-    91.0: "Pure conifers",
-    90.0: "Mixed conifers",
-    200.0: "Mixed conifers",
-    222.0: "Mixed conifers",
-    310.0: "Mixed deciduous",
-    320.0: "Mixed conifers",
-    400.0: "Other",
-    401.0: "Mixed deciduous",
-    402.0: "Mixed conifers",
-    403.0: "Mixed deciduous",
-}
-
-AGBD_LOSS = "agbd_lost_conservative"
-REL_AGBD_LOSS = "relative_agbd_lost_conservative"
-RATE_X_SEV = "rate_x_severity"
 HARVEST_AGE = "mean_harvest_age"
 
 
-def _row_ratio_pct(slope, level):
-    slope = np.asarray(slope, dtype=float)
-    level = np.asarray(level, dtype=float)
-    out = np.full(slope.shape, np.nan, dtype=float)
-    ok = np.isfinite(slope) & np.isfinite(level) & (level > 0)
-    out[ok] = 100.0 * slope[ok] / level[ok]
-    return out
+def add_row_metrics(
+    df: pd.DataFrame, *, year_start: int, level_mode=DEFAULT_LEVEL_MODE
+) -> pd.DataFrame:
+    """Per-cell 2020 levels, trends, severity products and SEs (same rule as the figures).
 
-
-def _row_ratio_pct_se(slope, slope_se, level, level_se, cov=None):
-    slope = np.asarray(slope, dtype=float)
-    slope_se = np.asarray(slope_se, dtype=float)
-    level = np.asarray(level, dtype=float)
-    level_se = np.asarray(level_se, dtype=float)
-    cov = np.zeros_like(slope) if cov is None else np.asarray(cov, dtype=float)
-    out = np.full(slope.shape, np.nan, dtype=float)
-    ok = (
-        np.isfinite(slope)
-        & np.isfinite(slope_se)
-        & np.isfinite(level)
-        & np.isfinite(level_se)
-        & (level > 0)
-        & (slope_se >= 0)
-        & (level_se >= 0)
-    )
-    s, ss, L, sL, c = slope[ok], slope_se[ok], level[ok], level_se[ok], cov[ok]
-    cap = ss * sL
-    c = np.clip(c, -cap, cap)
-    var = (
-        (100.0 / L) ** 2 * ss**2
-        + (100.0 * s / L**2) ** 2 * sL**2
-        - 2.0 * (100.0 / L) * (100.0 * s / L**2) * c
-    )
-    out[ok] = np.sqrt(np.maximum(var, 0.0))
-    return out
-
-
-def add_row_metrics(df: pd.DataFrame, *, year_start: int) -> pd.DataFrame:
-    """Attach 2020 levels, trends, severity products and SEs (same as figures)."""
-    out = df.copy()
-    level, level_se, slope, slope_se, cov = _fitted_or_fallback(
-        out["trend_disturbance_rate"],
-        out["intercept_disturbance_rate"],
-        out["slope_disturbance_rate"],
-        out["intercept_std_disturbance_rate"],
-        out["slope_std_disturbance_rate"],
-        out["mean_disturbance_rate"],
-        out["mean_std_disturbance_rate"],
-        year_start=year_start,
-        invalid_below=0.0,
-        fallback_floor=0.0,
-    )
-    out["disturbance_rate_2020"] = level
-    out["disturbance_rate_2020_error"] = level_se
-    out["d_area_2020_perc"] = level * 100.0
-    out["d_area_2020_error_perc"] = level_se * 100.0
-    out["slope_pp"] = slope * 100.0
-    out["slope_pp_err"] = slope_se * 100.0
-    out["d_area_level_slope_cov"] = cov * 100.0**2
-    out["d_area_evolution_perc"] = _row_ratio_pct(out["slope_pp"], out["d_area_2020_perc"])
-    out["d_area_evolution_perc_se"] = _row_ratio_pct_se(
-        out["slope_pp"],
-        out["slope_pp_err"],
-        out["d_area_2020_perc"],
-        out["d_area_2020_error_perc"],
-        cov=out["d_area_level_slope_cov"],
-    )
-
-    level_px, level_px_se, slope_px, slope_px_se, cov_px = _fitted_or_fallback(
-        out["trend_mean_patch_size"],
-        out["intercept_mean_patch_size"],
-        out["slope_mean_patch_size"],
-        out["intercept_std_mean_patch_size"],
-        out["slope_std_mean_patch_size"],
-        out["median_mean_patch_size"],  # patch level: median (quiet years excluded)
-        out["median_std_mean_patch_size"],
-        year_start=year_start,
-        invalid_below=1.0,
-        fallback_floor=1.0,
-    )
-    ha = PATCH_PIXEL_AREA_HA
-    out["mean_patch_size_2020"] = level_px * ha
-    out["mean_patch_size_2020_error"] = level_px_se * ha
-    out["slope_patch_ha"] = slope_px * ha
-    out["slope_patch_ha_err"] = slope_px_se * ha
-    out["patch_level_slope_cov"] = cov_px * ha**2
-    out["mean_patch_size_evolution_perc"] = _row_ratio_pct(
-        out["slope_patch_ha"], out["mean_patch_size_2020"]
-    )
-    out["mean_patch_size_evolution_perc_se"] = _row_ratio_pct_se(
-        out["slope_patch_ha"],
-        out["slope_patch_ha_err"],
-        out["mean_patch_size_2020"],
-        out["mean_patch_size_2020_error"],
-        cov=out["patch_level_slope_cov"],
-    )
-
-    if AGBD_LOSS in out.columns:
-        # CSV is Mg/ha biomass → MgC ha⁻¹ (same as figures)
-        out[AGBD_LOSS] = (
-            pd.to_numeric(out[AGBD_LOSS], errors="coerce").fillna(0.0) * CARBON_FRACTION
-        ).clip(lower=0.0)
-        err_col = f"{AGBD_LOSS}_error"
-        if err_col in out.columns:
-            out[err_col] = (
-                pd.to_numeric(out[err_col], errors="coerce").fillna(0.0) * CARBON_FRACTION
-            ).clip(lower=0.0)
-        sev = out[AGBD_LOSS].to_numpy(dtype=float)
-        sev_se = (
-            pd.to_numeric(out.get(err_col, 0.0), errors="coerce").fillna(0.0).to_numpy(dtype=float)
-        )
-        rate = out["disturbance_rate_2020"].to_numpy(dtype=float)
-        rate_se = out["disturbance_rate_2020_error"].to_numpy(dtype=float)
-        out[RATE_X_SEV] = np.maximum(sev * rate, 0.0)
-        out[f"{RATE_X_SEV}_error"] = np.sqrt((sev * rate_se) ** 2 + (rate * sev_se) ** 2)
-
-    return out
+    Missing severity counts as 0 here, and relative severity is not clamped (as before the
+    figures split); relative trends are per row.
+    """
+    out = to_carbon_severity(df.copy(), fill_missing=True, clip_relative=False)
+    out = _row_metrics(out, year_start=year_start, level_mode=level_mode)
+    return add_row_trend_ratios(out)
 
 
 def _load_joined(cfg: dict[str, Any], *, harvest_age_csv: Path | None) -> pd.DataFrame:
@@ -237,7 +96,9 @@ def prepare_analysis_frame(
     """SER×TFV×agent cells with derived metrics (gap fills still present for masking)."""
     df = _load_joined(cfg, harvest_age_csv=harvest_age_csv)
     year_start = int(cfg.get("year_start", 1999))
-    df = add_row_metrics(df, year_start=year_start)
+    df = add_row_metrics(
+        df, year_start=year_start, level_mode=normalize_level_mode(cfg.get("level_mode"))
+    )
 
     df["TFV"] = pd.to_numeric(df["TFV"], errors="coerce")
     df = df.loc[df["TFV"].notna() & (df["TFV"] > 0) & (df["TFV"] < 500) & (df["TFV"] != 400)].copy()
@@ -505,14 +366,17 @@ def compute_disturbance_eta2_twoway(
     harvest_age_csv: Path | str | None = None,
     n_mc: int = 1000,
     seed: int = 0,
+    n_boot: int = 1000,
 ) -> pd.DataFrame:
     """Two-way partition species (TFV) vs region (SER), agent as covariate.
 
     Same cells, masks, equal weights and MC draws (row SEs, same clipping) as
     :func:`compute_disturbance_eta2`. Parts are % of the variance left after agent
     (mean harvest age: harvest only, no agent). See ``lib/variance/twoway.py``.
+    With ``n_boot`` > 0, adds spatial block-bootstrap CIs: SERs resampled in whole
+    GRECO blocks (``*_blk_*``), and GRECOs × species categories (``*_pig_*``).
     """
-    from lib.variance.twoway import TwoWay, partition_with_ci
+    from lib.variance.twoway import TwoWay, block_bootstrap_both, partition_with_ci
 
     rot = Path(harvest_age_csv).expanduser() if harvest_age_csv else None
     if rot is None:
@@ -545,5 +409,10 @@ def compute_disturbance_eta2_twoway(
         tw = TwoWay(work["TFV"].to_numpy(), work["ser"].to_numpy(),
                     work["agent"].to_numpy() if agent_ok else None)
         res = partition_with_ci(tw, y, draws)
+        res.update(block_bootstrap_both(
+            y, work["TFV"].to_numpy(), work["ser"].to_numpy(),
+            work["agent"].to_numpy() if agent_ok else None,
+            blocks=(work["ser"].astype(int) // 100).to_numpy(), draws=draws,
+            n_boot=n_boot, seed=seed))
         rows.append({"parameter": lab, "column": col, "agent_covariate": agent_ok, **res})
     return pd.DataFrame(rows)

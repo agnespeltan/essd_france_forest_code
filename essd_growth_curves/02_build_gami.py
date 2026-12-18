@@ -23,13 +23,13 @@ def main() -> None:
         default=ROOT / "config.yaml",
         help="YAML config (default: ./config.yaml)",
     )
-    p.add_argument("--workers", type=int, default=None)
+    p.add_argument("--workers", type=int, default=None, help="overrides stats_workers")
     p.add_argument("--max-polygons", type=int, default=None, help="Smoke test: first N GRECO polygons")
     args = p.parse_args()
 
     cfg = load_config(args.config)
     if args.workers is not None:
-        cfg["workers"] = args.workers
+        cfg["stats_workers"] = args.workers
     out = build_gami_stats(cfg, max_polygons=args.max_polygons)
     print(f"Done: {out}")
 

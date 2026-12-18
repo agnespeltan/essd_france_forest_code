@@ -9,17 +9,15 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
+from lib.constants import GRECO_GROUPS, TFV_GROUP
 from lib.figures.constants import (
-    GRECO_GROUPS,
     NFI_CARBON,
     NFI_SOIL_FRAC,
     RS_ENV_HI_Q,
     RS_ENV_LO_Q,
     RS_MAIN_Q,
-    TFV_GROUP,
 )
 from lib.figures.cr import (
-    fit_cr3,
     nfi_metrics,
     param_d,
     robinson_metrics,
@@ -73,7 +71,7 @@ def load_rs_curves(
     default True keeps climate/group fills for SI coverage.
     """
     out = Path(cfg["output_dir"]).expanduser()
-    name = (cfg.get("curves") or {}).get("agb", "growth_curves_agb_greco.csv")
+    name = (cfg.get("curves") or {}).get("agb", "net_accumulation_curves_agb_greco.csv")
     figs = cfg.get("figures") or {}
     if figs.get("curves_csv"):
         path = Path(figs["curves_csv"]).expanduser()
@@ -230,46 +228,6 @@ def load_nfi_greco_series(cfg: dict[str, Any]) -> pd.DataFrame:
     return df[["GRECO", "age", "agbd", "agbd_error"]]
 
 
-def _nfi_fit_table(series: pd.DataFrame, key: str) -> pd.DataFrame:
-    rows = []
-    for g, sub in series.groupby(key, observed=True):
-        sub = sub.sort_values("age")
-        ages = sub["age"].to_numpy(float)
-        mean = sub["agbd"].to_numpy(float)
-        if "agbd_error" in sub.columns:
-            err = sub["agbd_error"].to_numpy(float)
-            lo, hi = np.clip(mean - err, 0, None), mean + err
-        else:
-            lo = sub["agbd_errorm"].to_numpy(float)
-            hi = sub["agbd_errorp"].to_numpy(float)
-        p_mean = fit_cr3(ages, mean)
-        p_lo = fit_cr3(ages, lo, p0=p_mean) if p_mean is not None else fit_cr3(ages, lo)
-        p_hi = fit_cr3(ages, hi, p0=p_mean) if p_mean is not None else fit_cr3(ages, hi)
-        rec = {
-            key: g,
-            "a_mean": np.nan,
-            "b_mean": np.nan,
-            "c_mean": np.nan,
-            "a_lo": np.nan,
-            "b_lo": np.nan,
-            "c_lo": np.nan,
-            "a_hi": np.nan,
-            "b_hi": np.nan,
-            "c_hi": np.nan,
-            "fit_ok_mean": p_mean is not None,
-            "fit_ok_lo": p_lo is not None,
-            "fit_ok_hi": p_hi is not None,
-        }
-        if p_mean is not None:
-            rec["a_mean"], rec["b_mean"], rec["c_mean"] = map(float, p_mean)
-        if p_lo is not None:
-            rec["a_lo"], rec["b_lo"], rec["c_lo"] = map(float, p_lo)
-        if p_hi is not None:
-            rec["a_hi"], rec["b_hi"], rec["c_hi"] = map(float, p_hi)
-        rows.append(rec)
-    return pd.DataFrame(rows)
-
-
 def load_nfi_fits(cfg: dict[str, Any]) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Return (gc_nfi_species, gc_nfi_greco) fitted CR tables from config CSVs.
 
@@ -327,12 +285,12 @@ def metrics_from_rs(ddf: pd.DataFrame, source: str) -> pd.DataFrame:
             "tfv_group": TFV_GROUP.get(tfv, "Other"),
             "greco_group": GRECO_GROUPS.get(greco, np.nan),
             **m_c,
-            "agb_max_lo": np.nan if m_lo is None else m_lo["agb_max"],
-            "agb_max_hi": np.nan if m_hi is None else m_hi["agb_max"],
+            "agb80_lo": np.nan if m_lo is None else m_lo["agb80"],
+            "agb80_hi": np.nan if m_hi is None else m_hi["agb80"],
             "r30_lo": np.nan if m_lo is None else m_lo["r30"],
             "r30_hi": np.nan if m_hi is None else m_hi["r30"],
-            "t50_lo": np.nan if m_lo is None else m_lo["t50"],
-            "t50_hi": np.nan if m_hi is None else m_hi["t50"],
+            "t75_lo": np.nan if m_lo is None else m_lo["t75"],
+            "t75_hi": np.nan if m_hi is None else m_hi["t75"],
             "r2": float(row.get("R2_50", row.get("R2_75", np.nan))),
         }
         rows.append(rec)
@@ -357,12 +315,12 @@ def metrics_from_nfi_species(df: pd.DataFrame) -> pd.DataFrame:
             "tfv_group": TFV_GROUP.get(tfv, "Other"),
             "greco_group": "National",
             **m,
-            "agb_max_lo": np.nan if m_lo is None else m_lo["agb_max"],
-            "agb_max_hi": np.nan if m_hi is None else m_hi["agb_max"],
+            "agb80_lo": np.nan if m_lo is None else m_lo["agb80"],
+            "agb80_hi": np.nan if m_hi is None else m_hi["agb80"],
             "r30_lo": np.nan if m_lo is None else m_lo["r30"],
             "r30_hi": np.nan if m_hi is None else m_hi["r30"],
-            "t50_lo": np.nan if m_lo is None else m_lo["t50"],
-            "t50_hi": np.nan if m_hi is None else m_hi["t50"],
+            "t75_lo": np.nan if m_lo is None else m_lo["t75"],
+            "t75_hi": np.nan if m_hi is None else m_hi["t75"],
         }
         rows.append(rec)
     return pd.DataFrame(rows)
@@ -386,12 +344,12 @@ def metrics_from_nfi_greco(df: pd.DataFrame) -> pd.DataFrame:
             "tfv_group": "Forest",
             "greco_group": GRECO_GROUPS.get(greco, np.nan),
             **m,
-            "agb_max_lo": np.nan if m_lo is None else m_lo["agb_max"],
-            "agb_max_hi": np.nan if m_hi is None else m_hi["agb_max"],
+            "agb80_lo": np.nan if m_lo is None else m_lo["agb80"],
+            "agb80_hi": np.nan if m_hi is None else m_hi["agb80"],
             "r30_lo": np.nan if m_lo is None else m_lo["r30"],
             "r30_hi": np.nan if m_hi is None else m_hi["r30"],
-            "t50_lo": np.nan if m_lo is None else m_lo["t50"],
-            "t50_hi": np.nan if m_hi is None else m_hi["t50"],
+            "t75_lo": np.nan if m_lo is None else m_lo["t75"],
+            "t75_hi": np.nan if m_hi is None else m_hi["t75"],
         }
         rows.append(rec)
     return pd.DataFrame(rows)
@@ -414,12 +372,12 @@ def metrics_from_robinson(cp2: pd.DataFrame) -> pd.DataFrame:
             "tfv_group": "Forest",
             "greco_group": GRECO_GROUPS.get(greco, np.nan),
             **m50,
-            "agb_max_lo": np.nan if m05 is None else m05["agb_max"],
-            "agb_max_hi": np.nan if m95 is None else m95["agb_max"],
+            "agb80_lo": np.nan if m05 is None else m05["agb80"],
+            "agb80_hi": np.nan if m95 is None else m95["agb80"],
             "r30_lo": np.nan if m05 is None else m05["r30"],
             "r30_hi": np.nan if m95 is None else m95["r30"],
-            "t50_lo": np.nan if m05 is None else m05["t50"],
-            "t50_hi": np.nan if m95 is None else m95["t50"],
+            "t75_lo": np.nan if m05 is None else m05["t75"],
+            "t75_hi": np.nan if m95 is None else m95["t75"],
         }
         rows.append(rec)
     return pd.DataFrame(rows)

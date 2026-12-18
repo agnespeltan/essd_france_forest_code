@@ -10,7 +10,7 @@ import pandas as pd
 
 from lib.config import excluded_tfv_set, output_path
 from lib.constants import (
-    AGENT_MAP_NUMERIC,
+    normalize_agent,
     GAP_FILLED_GRECO,
     GAP_FILLED_NATIONAL,
     GAP_FILLED_SER,
@@ -19,9 +19,13 @@ from lib.constants import (
     METRICS,
     PIXEL_AREA_MHA,
 )
-from lib.levels import add_2020_levels
+from lib.levels import add_2020_levels, normalize_level_mode
 from lib.raster.forest_area import load_or_build_forest_area
-from lib.trends.mann_kendall import add_years_to_disturbance_rate_1, metric_stats_and_trends
+from lib.trends.mann_kendall import (
+    add_years_to_disturbance_rate_1,
+    bh_qvalues,
+    metric_stats_and_trends,
+)
 
 
 def _greco_letter(ser: pd.Series) -> pd.Series:
@@ -38,17 +42,8 @@ def prepare_patches(df: pd.DataFrame, excluded: frozenset[str]) -> pd.DataFrame:
     out = out.loc[~out["TFV"].str.lower().isin(excluded)].copy()
 
     if "agent" not in out.columns:
-        ac = out["agent_class"]
-        if pd.api.types.is_numeric_dtype(ac):
-            out["agent"] = ac.astype(int).map(AGENT_MAP_NUMERIC)
-        else:
-            # Parquet often stores codes as strings "1"/"2"/"3"
-            s = ac.astype(str).str.lower().str.strip()
-            as_num = pd.to_numeric(s, errors="coerce")
-            mapped = as_num.map(AGENT_MAP_NUMERIC)
-            out["agent"] = mapped.fillna(
-                s.replace({"unplanned": "natural", "harvest": "harvest", "natural": "natural"})
-            )
+        # Parquet stores codes as ints or strings "1"/"2"/"3"
+        out["agent"] = normalize_agent(out["agent_class"]).to_numpy()
 
     out["GRECO"] = _greco_letter(out["ser"])
     out["FT"] = out["TFV"].map(GROUPS_FT)
@@ -63,7 +58,15 @@ def _aggregate_annual(
     group_cols: list[str],
     year_start: int,
     year_end: int | None = None,
+    census_area: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
+    """Annual sums per group × year × agent, and the disturbance rate.
+
+    ``census_area`` (SER×TFV mask census) replaces the denominator by the summed forest
+    area of every SER in the group. Without it, ``total_area`` is summed over the rows
+    present that year, i.e. only SERs disturbed that year — fine at SER level (one row),
+    biased upward at GRECO / national level.
+    """
     keys = group_cols + ["year", "agent"]
     agg = (
         df.groupby(keys, sort=False)
@@ -81,6 +84,9 @@ def _aggregate_annual(
         agg = agg.loc[agg["year"] <= int(year_end)].copy()
     if agg.empty:
         return agg
+    if census_area is not None and "ser" not in group_cols:
+        level_area = census_area.groupby(group_cols, sort=False, dropna=False)["total_area"].sum().reset_index()
+        agg = agg.drop(columns=["total_area"]).merge(level_area, on=group_cols, how="left")
     agg["disturbance_rate"] = agg["disturbed_area"] / agg["total_area"]
     if year_end is not None:
         agg = _complete_annual_years(agg, group_cols, year_start, int(year_end))
@@ -142,6 +148,7 @@ def _fit_metrics(
     year_start: int,
     year_end: int,
     min_points: int,
+    mk_test: str = "original",
 ) -> pd.DataFrame:
     if df_agg.empty:
         return pd.DataFrame()
@@ -149,7 +156,9 @@ def _fit_metrics(
     keys = group_cols + ["agent"]
     pieces: list[pd.DataFrame] = []
     for metric in METRICS:
-        piece = metric_stats_and_trends(df_agg, metric, group_cols, min_points=min_points, x0=year_start)
+        piece = metric_stats_and_trends(
+            df_agg, metric, group_cols, min_points=min_points, x0=year_start, mk_test=mk_test
+        )
         if piece.empty:
             continue
         pieces.append(piece)
@@ -216,7 +225,7 @@ def _null_thin_trends(df: pd.DataFrame, min_years_ser: int) -> pd.DataFrame:
     else:
         return out
     for col in out.columns:
-        if col.startswith(("slope", "intercept", "pvalue", "z")):
+        if col.startswith(("slope", "intercept", "pvalue", "z", "x_mean")):
             out.loc[thin, col] = np.nan
         if col.startswith("trend_") or col == "trend":
             out.loc[thin, col] = "no trend"
@@ -333,10 +342,38 @@ def _zero_disturbance_rows(keys: pd.DataFrame) -> pd.DataFrame:
         out[f"intercept_{metric}"] = np.nan
         out[f"slope_std_{metric}"] = np.nan
         out[f"intercept_std_{metric}"] = np.nan
+        out[f"x_mean_{metric}"] = np.nan
         out[f"pvalue_{metric}"] = np.nan
         out[f"z_{metric}"] = np.nan
         out[f"tau_{metric}"] = np.nan
     out["years_to_disturbance_rate_1"] = np.inf
+    return out
+
+
+def apply_trend_fdr(df: pd.DataFrame, *, alpha: float, min_years: int) -> pd.DataFrame:
+    """Benjamini–Hochberg across cells, per metric × agent.
+
+    Tested cells: SER-level fits (``gap_filled == 0``) with ``n_years_positive >= min_years``
+    and a finite p-value. Adds ``qvalue_<metric>``; a trend with q >= ``alpha`` becomes
+    ``"no trend"`` (so lib/levels.py falls back to the mean / median level).
+    """
+    out = df.copy()
+    npos = pd.to_numeric(out.get("n_years_positive"), errors="coerce").fillna(0)
+    local = pd.to_numeric(out.get("gap_filled"), errors="coerce").fillna(-1).eq(GAP_FILLED_SER)
+    for metric in METRICS:
+        pcol, tcol, qcol = f"pvalue_{metric}", f"trend_{metric}", f"qvalue_{metric}"
+        if pcol not in out.columns:
+            continue
+        out[qcol] = np.nan
+        pv = pd.to_numeric(out[pcol], errors="coerce")
+        tested = local & (npos >= min_years) & pv.notna()
+        before = int((out.loc[tested, tcol] != "no trend").sum())
+        for _, idx in out.loc[tested].groupby("agent").groups.items():
+            out.loc[idx, qcol] = bh_qvalues(pv.loc[idx].to_numpy())
+        drop = tested & (out[qcol] >= alpha) & (out[tcol] != "no trend")
+        out.loc[drop, tcol] = "no trend"
+        after = int((out.loc[tested, tcol] != "no trend").sum())
+        print(f"FDR {metric}: {before} → {after} significant trends of {int(tested.sum())} tested")
     return out
 
 
@@ -352,6 +389,8 @@ def fit_trends(cfg: dict[str, Any]) -> Path:
     # MK needs at least this many non-NaN points; rate series is zero-filled so
     # the real gate is n_years_positive via _null_thin_trends (same threshold).
     min_points_mk = min_years_ser
+    mk_test = str(cfg.get("mk_test", "hamed_rao"))
+    fdr_alpha = cfg.get("trend_fdr", 0.05)
     excluded = excluded_tfv_set(cfg)
 
     raw = pd.read_parquet(patches_path)
@@ -372,7 +411,7 @@ def fit_trends(cfg: dict[str, Any]) -> Path:
     agg_ser = _aggregate_annual(df, ser_cols, year_start, year_end)
     yc = agg_ser.groupby(ser_cols + ["agent"])["year"].nunique().reset_index(name="year_count")
     agg_ser = agg_ser.merge(yc, on=ser_cols + ["agent"], how="left")
-    fit_ser = _fit_metrics(agg_ser, ser_cols, year_start, year_end, min_points_mk)
+    fit_ser = _fit_metrics(agg_ser, ser_cols, year_start, year_end, min_points_mk, mk_test)
     if not fit_ser.empty:
         if "year_count" not in fit_ser.columns and "n_years_disturbance_rate" in fit_ser.columns:
             fit_ser = fit_ser.copy()
@@ -391,8 +430,8 @@ def fit_trends(cfg: dict[str, Any]) -> Path:
 
     # --- GRECO: fit on ALL SERs at GRECO×TFV×agent, assign to leftovers only ---
     if not leftover.empty:
-        agg_g = _aggregate_annual(df, greco_cols, year_start, year_end)
-        fit_g = _fit_metrics(agg_g, greco_cols, year_start, year_end, min_points_mk)
+        agg_g = _aggregate_annual(df, greco_cols, year_start, year_end, census_area=mask_area)
+        fit_g = _fit_metrics(agg_g, greco_cols, year_start, year_end, min_points_mk, mk_test)
         fit_g = _null_thin_trends(fit_g, min_years_ser)
         exp_g = _expand_to_sers(
             fit_g, leftover, greco_cols, GAP_FILLED_GRECO, ser_total_area=ser_total_area,
@@ -405,8 +444,8 @@ def fit_trends(cfg: dict[str, Any]) -> Path:
 
     # --- France: fit on ALL SERs nationally, assign to leftovers only ---
     if not leftover.empty:
-        agg_f = _aggregate_annual(df, france_cols, year_start, year_end)
-        fit_f = _fit_metrics(agg_f, france_cols, year_start, year_end, min_points_mk)
+        agg_f = _aggregate_annual(df, france_cols, year_start, year_end, census_area=mask_area)
+        fit_f = _fit_metrics(agg_f, france_cols, year_start, year_end, min_points_mk, mk_test)
         fit_f = _null_thin_trends(fit_f, min_years_ser)
         exp_f = _expand_to_sers(
             fit_f, leftover, france_cols, GAP_FILLED_NATIONAL, ser_total_area=ser_total_area,
@@ -421,11 +460,11 @@ def fit_trends(cfg: dict[str, Any]) -> Path:
     if not leftover.empty:
         df_loc = df.merge(leftover, on=list(universe.columns), how="inner")
         agg_loc = _aggregate_annual(df_loc, ser_cols, year_start, year_end)
-        fit_loc = _fit_metrics(agg_loc, ser_cols, year_start, year_end, min_points_mk)
+        fit_loc = _fit_metrics(agg_loc, ser_cols, year_start, year_end, min_points_mk, mk_test)
         if not fit_loc.empty:
             fit_loc = fit_loc.copy()
             for col in fit_loc.columns:
-                if col.startswith(("slope", "intercept", "pvalue", "z")):
+                if col.startswith(("slope", "intercept", "pvalue", "z", "x_mean")):
                     fit_loc[col] = np.nan
                 if col.startswith("trend_") or col == "trend":
                     fit_loc[col] = "no trend"
@@ -477,8 +516,14 @@ def fit_trends(cfg: dict[str, Any]) -> Path:
             f"TFV×SER×agent keys"
         )
 
+    if fdr_alpha:
+        result = apply_trend_fdr(result, alpha=float(fdr_alpha), min_years=min_years_ser)
+
     # Published 2020 levels and slope types (lib/levels.py: same rule as the figures)
-    result = add_2020_levels(result, year_start=year_start, min_years=min_years_ser)
+    result = add_2020_levels(
+        result, year_start=year_start, min_years=min_years_ser,
+        level_mode=normalize_level_mode(cfg.get("level_mode")),
+    )
 
     out = output_path(cfg, "trends")
     out.parent.mkdir(parents=True, exist_ok=True)

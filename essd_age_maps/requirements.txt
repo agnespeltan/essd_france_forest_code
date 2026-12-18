@@ -1,8 +1,11 @@
-numpy
-pandas
-pyyaml
-rasterio
-geopandas
-scipy
-tqdm
-matplotlib
+# Tested with Python 3.10 and these versions
+numpy>=2.2
+pandas>=2.3
+pyarrow>=24  # parquet (step 02 fill test)
+pyyaml>=6.0
+rasterio>=1.4
+geopandas>=1.1
+pyproj>=3.7
+scipy>=1.15
+tqdm>=4.66
+matplotlib>=3.10
